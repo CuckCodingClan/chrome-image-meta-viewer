@@ -5,6 +5,7 @@ let sortSelectEl = null;
 let filterBarEl = null;
 let searchInputEl = null;
 let searchModeSelectEl = null;
+let showVariantsToggleEl = null;
 let detailsEl = null;
 let panelEl = null;
 let statusEl = null;
@@ -21,7 +22,18 @@ let listColorHydrationToken = 0;
 let listSortKey = "fileName";
 let listSearchQuery = "";
 let listSearchMode = "metadata";
+let previewMode = "normal";
+let previewPeakingColor = "yellow";
 const FILTER_TYPES = ["jpeg", "png", "svg", "webp", "gif", "avif", "heif", "jxl", "bmp", "tiff", "ico"];
+const PREVIEW_MODES = ["normal", "falseColor", "peaking", "alpha"];
+const PREVIEW_PEAKING_COLORS = {
+  yellow: { label: "Yellow", rgb: [255, 220, 20] },
+  red: { label: "Red", rgb: [255, 72, 52] },
+  green: { label: "Green", rgb: [90, 255, 80] },
+  cyan: { label: "Cyan", rgb: [48, 220, 255] },
+  magenta: { label: "Magenta", rgb: [232, 84, 255] },
+  white: { label: "White", rgb: [255, 255, 255] }
+};
 const FILE_NAME_COMPARE_OPTIONS = { sensitivity: "base" };
 const listTypeFilters = new Set(FILTER_TYPES);
 const FILTER_LABELS = {
@@ -39,6 +51,7 @@ const FILTER_LABELS = {
 };
 const filterButtons = new Map();
 let availableFilterTypes = new Set();
+let showImageVariants = false;
 let visibleListImages = [];
 const imageMetaCache = new Map();
 const imageMetaInflight = new Map();
@@ -565,6 +578,199 @@ function createRawMetadataSection(title, value) {
   card.appendChild(pre);
 
   return card;
+}
+
+function getFalseColorRgb(luma) {
+  const t = Math.max(0, Math.min(1, Number(luma) || 0));
+  const gray = t * 255;
+  const stops = [
+    { at: 0.0, color: [224, 72, 228] },
+    { at: 0.08, color: [150, 48, 236] },
+    { at: 0.14, color: [78, 20, 230] },
+    { at: 0.22, color: [56, 56, 56] },
+    { at: 0.33, color: [88, 88, 88] },
+    { at: 0.36, color: [124, 255, 42] },
+    { at: 0.4, color: [102, 102, 102] },
+    { at: 0.5, color: [140, 140, 140] },
+    { at: 0.53, color: [232, 182, 196] },
+    { at: 0.58, color: [160, 160, 160] },
+    { at: 0.78, color: [198, 198, 198] },
+    { at: 0.88, color: [255, 244, 42] },
+    { at: 0.94, color: [242, 72, 42] },
+    { at: 1.0, color: [255, 255, 255] }
+  ];
+
+  const blend = (a, b, mix) => [
+    Math.round(a[0] + (b[0] - a[0]) * mix),
+    Math.round(a[1] + (b[1] - a[1]) * mix),
+    Math.round(a[2] + (b[2] - a[2]) * mix)
+  ];
+
+  for (let i = 0; i < stops.length - 1; i += 1) {
+    const left = stops[i];
+    const right = stops[i + 1];
+    if (t > right.at) continue;
+    const span = Math.max(0.0001, right.at - left.at);
+    const mix = Math.max(0, Math.min(1, (t - left.at) / span));
+    const [r, g, b] = blend(left.color, right.color, mix);
+    return { r, g, b };
+  }
+
+  const fallback = Math.round(gray);
+  return { r: fallback, g: fallback, b: fallback };
+}
+
+function getPreviewModeLabel(mode) {
+  if (mode === "falseColor") return "False Color";
+  if (mode === "peaking") return "Focus Peaking";
+  if (mode === "alpha") return "Alpha";
+  return "Normal";
+}
+function getPeakingOverlayColor(strength) {
+  const base = PREVIEW_PEAKING_COLORS[previewPeakingColor] || PREVIEW_PEAKING_COLORS.yellow;
+  const mix = Math.max(0, Math.min(1, 0.15 + (Number(strength) || 0) * 0.45));
+  const [r, g, b] = base.rgb;
+  return {
+    r: Math.round(r + (255 - r) * mix),
+    g: Math.round(g + (255 - g) * mix),
+    b: Math.round(b + (255 - b) * mix)
+  };
+}
+
+function renderPreviewModeToCanvas(sourceImg, canvasEl, mode = "normal") {
+  if (!sourceImg || !canvasEl || !sourceImg.naturalWidth || !sourceImg.naturalHeight) return false;
+
+  const maxEdge = 2400;
+  const scale = Math.min(1, maxEdge / Math.max(sourceImg.naturalWidth, sourceImg.naturalHeight));
+  const w = Math.max(1, Math.round(sourceImg.naturalWidth * scale));
+  const h = Math.max(1, Math.round(sourceImg.naturalHeight * scale));
+  canvasEl.width = w;
+  canvasEl.height = h;
+
+  const ctx = canvasEl.getContext("2d", { willReadFrequently: true });
+  if (!ctx) return false;
+  ctx.clearRect(0, 0, w, h);
+  ctx.drawImage(sourceImg, 0, 0, w, h);
+
+  if (mode === "normal") return true;
+
+  const img = ctx.getImageData(0, 0, w, h);
+  const data = img.data;
+  if (mode === "falseColor") {
+    for (let i = 0; i < data.length; i += 4) {
+      const a = data[i + 3] / 255;
+      const lum = (0.2126 * data[i] + 0.7152 * data[i + 1] + 0.0722 * data[i + 2]) / 255;
+      const mapped = getFalseColorRgb(lum);
+      data[i] = mapped.r;
+      data[i + 1] = mapped.g;
+      data[i + 2] = mapped.b;
+      data[i + 3] = Math.round(a * 255);
+    }
+    ctx.putImageData(img, 0, 0);
+    return true;
+  }
+
+  if (mode === "alpha") {
+    for (let i = 0; i < data.length; i += 4) {
+      const alpha = data[i + 3];
+      data[i] = alpha;
+      data[i + 1] = alpha;
+      data[i + 2] = alpha;
+      data[i + 3] = 255;
+    }
+    ctx.putImageData(img, 0, 0);
+    return true;
+  }
+
+  if (mode === "peaking") {
+    const luma = new Float32Array(w * h);
+    for (let i = 0, p = 0; i < data.length; i += 4, p += 1) {
+      luma[p] = 0.2126 * data[i] + 0.7152 * data[i + 1] + 0.0722 * data[i + 2];
+    }
+    for (let y = 1; y < h - 1; y += 1) {
+      for (let x = 1; x < w - 1; x += 1) {
+        const p = y * w + x;
+        const idx = p * 4;
+        const gx = Math.abs(luma[p + 1] - luma[p - 1]);
+        const gy = Math.abs(luma[p + w] - luma[p - w]);
+        const grad = gx + gy;
+        if (grad < 48) continue;
+        const strength = Math.max(0, Math.min(1, (grad - 48) / 120));
+        const overlay = getPeakingOverlayColor(strength);
+        const mix = 0.5 + 0.35 * strength;
+        data[idx] = Math.round(data[idx] * (1 - mix) + overlay.r * mix);
+        data[idx + 1] = Math.round(data[idx + 1] * (1 - mix) + overlay.g * mix);
+        data[idx + 2] = Math.round(data[idx + 2] * (1 - mix) + overlay.b * mix);
+        data[idx + 3] = 255;
+      }
+    }
+    ctx.putImageData(img, 0, 0);
+    return true;
+  }
+
+  return true;
+}
+
+function createPreviewModeControls(onChange) {
+  const controls = document.createElement("div");
+  controls.className = "imv-preview-modes";
+  for (const mode of PREVIEW_MODES) {
+    const group = document.createElement("div");
+    group.className = "imv-preview-mode-group";
+
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = `imv-preview-mode-btn${previewMode === mode ? " is-active" : ""}`;
+    btn.textContent = getPreviewModeLabel(mode);
+    btn.addEventListener("click", () => {
+      previewMode = mode;
+      onChange?.(mode);
+      for (const other of controls.querySelectorAll(".imv-preview-mode-btn")) {
+        other.classList.toggle("is-active", other === btn);
+      }
+    });
+    group.appendChild(btn);
+
+    if (mode === "peaking") {
+      const settingsBtn = document.createElement("button");
+      settingsBtn.type = "button";
+      settingsBtn.className = "imv-preview-mode-cog";
+      settingsBtn.title = "Focus peaking color";
+      settingsBtn.setAttribute("aria-label", "Focus peaking color");
+      setButtonIcon(settingsBtn, "cog.svg", "Cog");
+
+      const panel = document.createElement("div");
+      panel.className = "imv-preview-mode-panel";
+      for (const [value, option] of Object.entries(PREVIEW_PEAKING_COLORS)) {
+        const colorBtn = document.createElement("button");
+        colorBtn.type = "button";
+        colorBtn.className = `imv-preview-color-chip${previewPeakingColor === value ? " is-active" : ""}`;
+        colorBtn.title = option.label;
+        colorBtn.setAttribute("aria-label", option.label);
+        colorBtn.style.setProperty("--imv-chip-color", `rgb(${option.rgb[0]}, ${option.rgb[1]}, ${option.rgb[2]})`);
+        colorBtn.addEventListener("click", (event) => {
+          event.stopPropagation();
+          previewPeakingColor = value;
+          onChange?.(previewMode);
+          for (const other of panel.querySelectorAll(".imv-preview-color-chip")) {
+            other.classList.toggle("is-active", other === colorBtn);
+          }
+          panel.classList.remove("is-open");
+        });
+        panel.appendChild(colorBtn);
+      }
+
+      settingsBtn.addEventListener("click", (event) => {
+        event.stopPropagation();
+        panel.classList.toggle("is-open");
+      });
+      group.appendChild(settingsBtn);
+      group.appendChild(panel);
+    }
+
+    controls.appendChild(group);
+  }
+  return controls;
 }
 
 function createImageAnalysisCard() {
@@ -1574,17 +1780,32 @@ function renderMetadata(img, meta) {
   const previewSrc = meta.imageDataUrl || img.src;
 
   const preview = document.createElement("img");
-  preview.className = "imv-preview-image";
+  preview.className = "imv-preview-source";
   preview.src = previewSrc;
   preview.alt = img.alt || "Image preview";
-  preview.title = "Click to open full screen";
-  preview.addEventListener("click", () => toggleFullscreenImage(preview.src, preview.alt));
 
   const previewContent = document.createElement("div");
   previewContent.className = "imv-preview-content";
 
   const previewMedia = document.createElement("div");
   previewMedia.className = "imv-preview-media";
+  const previewCanvas = document.createElement("canvas");
+  previewCanvas.className = "imv-preview-canvas";
+  previewCanvas.title = "Click to open full screen";
+  const applyPreviewMode = () => {
+    const ok = renderPreviewModeToCanvas(preview, previewCanvas, previewMode);
+    previewMedia.classList.toggle("is-alpha-mode", previewMode === "alpha");
+    if (!ok) return;
+    previewCanvas.dataset.previewMode = previewMode;
+  };
+  preview.addEventListener("load", applyPreviewMode);
+  const previewModeControls = createPreviewModeControls(() => applyPreviewMode());
+  previewCanvas.addEventListener("click", () => {
+    const dataUrl = previewCanvas.toDataURL("image/png");
+    toggleFullscreenImage(dataUrl, `${preview.alt} (${getPreviewModeLabel(previewMode)})`);
+  });
+  previewMedia.appendChild(previewCanvas);
+  previewMedia.appendChild(previewModeControls);
   previewMedia.appendChild(preview);
   previewContent.appendChild(previewMedia);
 
@@ -1723,7 +1944,7 @@ function renderMetadata(img, meta) {
     });
   }
   syncFullscreenOverlay(preview.src, preview.alt, scopeCanvas);
-  attachDetailWheelSwitch([preview, createdScopeCard, scopeCanvas]);
+  attachDetailWheelSwitch([previewCanvas, createdScopeCard, scopeCanvas]);
 
   previewCard.appendChild(previewContent);
   layout.appendChild(previewCard);
@@ -1760,7 +1981,75 @@ async function loadAndShowMetadata(img) {
   }
 }
 
-function createImageRow(img, isSelected, preloadedListMeta = null) {
+function getImageVariantSizeScore(item) {
+  const width = Number(item?.listMeta?.width || item?.img?.width || 0) || 0;
+  const height = Number(item?.listMeta?.height || item?.img?.height || 0) || 0;
+  const hintedArea = width * height;
+  return hintedArea > 0 ? hintedArea : Math.max(width, height);
+}
+
+function getImageVariantGroupKey(item) {
+  const fileName = String(item?.fileName || getFileName(item?.img?.src || "")).trim().toLowerCase();
+  const type = String(item?.normalizedType || "").trim().toLowerCase();
+  return `${fileName}::${type}`;
+}
+
+function buildVisibleImageItems(imageItems, selectedAbsolute) {
+  if (showImageVariants) {
+    return {
+      items: imageItems,
+      selectedRowSrc: selectedAbsolute || ""
+    };
+  }
+
+  const grouped = new Map();
+  const selectedGroupBySrc = new Map();
+  for (const item of imageItems) {
+    const groupKey = getImageVariantGroupKey(item);
+    const srcAbs = safeAbsoluteUrl(item.img.src);
+    if (srcAbs) selectedGroupBySrc.set(srcAbs, groupKey);
+    const existing = grouped.get(groupKey);
+    if (!existing) {
+      grouped.set(groupKey, { representative: item, variants: [item] });
+      continue;
+    }
+    existing.variants.push(item);
+    if (getImageVariantSizeScore(item) > getImageVariantSizeScore(existing.representative)) {
+      existing.representative = item;
+    }
+  }
+
+  const visible = [];
+  let selectedRowSrc = selectedAbsolute || "";
+  for (const item of imageItems) {
+    const groupKey = getImageVariantGroupKey(item);
+    const entry = grouped.get(groupKey);
+    if (!entry || entry.representative !== item) continue;
+    const variantCount = entry.variants.length;
+    visible.push({
+      ...item,
+      variantCount,
+      variantGroupKey: groupKey,
+      variants: entry.variants
+    });
+  }
+
+  if (selectedAbsolute) {
+    const selectedGroupKey = selectedGroupBySrc.get(selectedAbsolute);
+    if (selectedGroupKey) {
+      const selectedEntry = grouped.get(selectedGroupKey);
+      const representativeSrc = selectedEntry?.representative?.img?.src ? safeAbsoluteUrl(selectedEntry.representative.img.src) : "";
+      if (representativeSrc) selectedRowSrc = representativeSrc;
+    }
+  }
+
+  return {
+    items: visible,
+    selectedRowSrc
+  };
+}
+
+function createImageRow(img, isSelected, preloadedListMeta = null, variantCount = 1) {
   const row = document.createElement("div");
   row.className = `imv-item${isSelected ? " imv-item-selected" : ""}`;
   row.dataset.srcAbs = safeAbsoluteUrl(img.src);
@@ -1784,6 +2073,11 @@ function createImageRow(img, isSelected, preloadedListMeta = null) {
   dateEl.className = "imv-submeta";
   dateEl.textContent = "Date: loading...";
 
+  const variantEl = document.createElement("div");
+  variantEl.className = "imv-submeta imv-variant-note";
+  variantEl.textContent = variantCount > 1 ? `${variantCount} variants grouped` : "";
+  variantEl.style.display = variantCount > 1 ? "" : "none";
+
   const fileSizeEl = document.createElement("div");
   fileSizeEl.className = "imv-submeta";
   fileSizeEl.textContent = "Size: loading...";
@@ -1796,6 +2090,7 @@ function createImageRow(img, isSelected, preloadedListMeta = null) {
   meta.appendChild(fileNameEl);
   meta.appendChild(size);
   meta.appendChild(dateEl);
+  meta.appendChild(variantEl);
   meta.appendChild(fileSizeEl);
   meta.appendChild(copyrightEl);
   row.appendChild(thumb);
@@ -1859,7 +2154,10 @@ function renderList(images, selectedSrc, hydrate = true) {
   }
   refreshFilterButtons(counts);
 
-  const visibleItems = applyListSortAndFilter(imageItems);
+  const filteredItems = applyListSortAndFilter(imageItems);
+  const visibleState = buildVisibleImageItems(filteredItems, selectedAbsolute);
+  const visibleItems = visibleState.items;
+  const selectedRowSrc = visibleState.selectedRowSrc;
   visibleListImages = visibleItems.map((x) => x.img);
   listItemsEl.innerHTML = "";
   if (!visibleItems.length) {
@@ -1872,8 +2170,8 @@ function renderList(images, selectedSrc, hydrate = true) {
   }
 
   for (const item of visibleItems) {
-    const isSelected = selectedAbsolute && safeAbsoluteUrl(item.img.src) === selectedAbsolute;
-    listItemsEl.appendChild(createImageRow(item.img, Boolean(isSelected), item.listMeta));
+    const isSelected = selectedRowSrc && safeAbsoluteUrl(item.img.src) === selectedRowSrc;
+    listItemsEl.appendChild(createImageRow(item.img, Boolean(isSelected), item.listMeta, item.variantCount || 1));
   }
 
   if (!hydrate) return;
@@ -1918,20 +2216,18 @@ function updateSelectedRow(selectedSrc) {
     if (isSelected) selectedRow = row;
   }
 
-  if (!selectedRow || !listEl) return;
-  const controlsEl = listEl.querySelector(".imv-list-controls");
-  const stickyTop = controlsEl ? controlsEl.getBoundingClientRect().height : 0;
+  if (!selectedRow || !listItemsEl) return;
   const topPadding = 8;
   const bottomPadding = 8;
-  const rowTop = selectedRow.offsetTop;
-  const rowBottom = rowTop + selectedRow.offsetHeight;
-  const visibleTop = listEl.scrollTop + stickyTop;
-  const visibleBottom = listEl.scrollTop + listEl.clientHeight;
+  const listRect = listItemsEl.getBoundingClientRect();
+  const rowRect = selectedRow.getBoundingClientRect();
+  const overshootTop = rowRect.top - listRect.top - topPadding;
+  const overshootBottom = rowRect.bottom - listRect.bottom + bottomPadding;
 
-  if (rowTop < visibleTop + topPadding) {
-    listEl.scrollTop = Math.max(0, rowTop - stickyTop - topPadding);
-  } else if (rowBottom > visibleBottom - bottomPadding) {
-    listEl.scrollTop = Math.max(0, rowBottom - listEl.clientHeight + bottomPadding);
+  if (overshootTop < 0) {
+    listItemsEl.scrollTop = Math.max(0, listItemsEl.scrollTop + overshootTop);
+  } else if (overshootBottom > 0) {
+    listItemsEl.scrollTop = Math.max(0, listItemsEl.scrollTop + overshootBottom);
   }
 }
 
@@ -2015,6 +2311,7 @@ function closeOverlay() {
       filterBarEl = null;
       searchInputEl = null;
       searchModeSelectEl = null;
+      showVariantsToggleEl = null;
       filterButtons.clear();
       availableFilterTypes = new Set();
       visibleListImages = [];
@@ -2197,6 +2494,20 @@ function openOverlay(initialSelectedSrc) {
   searchRow.appendChild(searchModeSelectEl);
   searchWrap.appendChild(searchRow);
 
+  const variantsToggleLabel = document.createElement("label");
+  variantsToggleLabel.className = "imv-list-toggle";
+  showVariantsToggleEl = document.createElement("input");
+  showVariantsToggleEl.type = "checkbox";
+  showVariantsToggleEl.checked = showImageVariants;
+  showVariantsToggleEl.addEventListener("change", () => {
+    showImageVariants = Boolean(showVariantsToggleEl.checked);
+    renderList(lastScannedImages, selectedImageSrc);
+  });
+  const variantsToggleText = document.createElement("span");
+  variantsToggleText.textContent = "Show smaller variants";
+  variantsToggleLabel.appendChild(showVariantsToggleEl);
+  variantsToggleLabel.appendChild(variantsToggleText);
+
   filterBarEl = document.createElement("div");
   filterBarEl.className = "imv-list-filters";
 
@@ -2254,6 +2565,7 @@ function openOverlay(initialSelectedSrc) {
   listItemsEl.className = "imv-list-items";
   listControls.appendChild(sortWrap);
   listControls.appendChild(searchWrap);
+  listControls.appendChild(variantsToggleLabel);
   listControls.appendChild(filterBarEl);
   listEl.appendChild(listControls);
   listEl.appendChild(listItemsEl);

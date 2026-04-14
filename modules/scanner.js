@@ -36,6 +36,94 @@
     }
   }
 
+  function normalizeImageVariantPath(pathname) {
+    const path = String(pathname || "");
+    return path
+      .replace(/([_-])(\d{2,5})x(\d{2,5})(?=\.[a-z0-9]+$)/gi, "")
+      .replace(/([_-])(w|h)(\d{2,5})(?=\.[a-z0-9]+$)/gi, "")
+      .replace(/([_-])(small|medium|large|thumb|thumbnail|mobile|tablet|desktop)(?=\.[a-z0-9]+$)/gi, "");
+  }
+
+  function getNormalizedImageGroupKey(urlText, baseHref) {
+    try {
+      const parsed = new URL(urlText, baseHref);
+      parsed.hash = "";
+      parsed.pathname = normalizeImageVariantPath(parsed.pathname);
+      const keepParams = new URLSearchParams();
+      for (const [key, value] of parsed.searchParams.entries()) {
+        const lowerKey = String(key || "").toLowerCase();
+        if (/^(w|width|h|height|mw|mh|maxwidth|maxheight|size|dpr|quality|q|fm|format|fit|crop|auto)$/i.test(lowerKey)) {
+          continue;
+        }
+        keepParams.append(key, value);
+      }
+      const query = keepParams.toString();
+      return `${parsed.origin}${parsed.pathname}${query ? `?${query}` : ""}`;
+    } catch {
+      return safeAbsoluteUrl(urlText, baseHref);
+    }
+  }
+
+  function getImageCandidateScore(src, width, height, sourceKind, baseHref) {
+    let score = Math.max(0, Math.round(Number(width) || 0)) * Math.max(0, Math.round(Number(height) || 0));
+    try {
+      const parsed = new URL(src, baseHref);
+      const widthHints = ["w", "width", "mw", "maxwidth", "size"];
+      const heightHints = ["h", "height", "mh", "maxheight"];
+      let hintedWidth = 0;
+      let hintedHeight = 0;
+      for (const key of widthHints) {
+        const raw = Number(parsed.searchParams.get(key) || 0);
+        if (Number.isFinite(raw) && raw > hintedWidth) hintedWidth = raw;
+      }
+      for (const key of heightHints) {
+        const raw = Number(parsed.searchParams.get(key) || 0);
+        if (Number.isFinite(raw) && raw > hintedHeight) hintedHeight = raw;
+      }
+      const pathMatch = /(?:[_-])(\d{2,5})x(\d{2,5})(?=\.[a-z0-9]+$)/i.exec(parsed.pathname || "");
+      if (pathMatch) {
+        hintedWidth = Math.max(hintedWidth, Number(pathMatch[1]) || 0);
+        hintedHeight = Math.max(hintedHeight, Number(pathMatch[2]) || 0);
+      }
+      if (hintedWidth > 0 && hintedHeight > 0) {
+        score = Math.max(score, hintedWidth * hintedHeight);
+      } else if (hintedWidth > 0) {
+        score = Math.max(score, hintedWidth * hintedWidth);
+      }
+      if (/\b(original|full|master|hires|2x|3x)\b/i.test(parsed.pathname) || /\b(original|full|master|hires|2x|3x)\b/i.test(parsed.search)) {
+        score += 5000000;
+      }
+    } catch {
+      // Ignore URL parsing failures and fall back to scan dimensions.
+    }
+
+    if (sourceKind === "img") score += 4000;
+    else if (sourceKind === "noscript") score += 3000;
+    else if (sourceKind === "poster") score += 2000;
+    else if (sourceKind === "svg") score += 1500;
+    else if (sourceKind === "css" || sourceKind === "css-lazy") score += 500;
+    return score;
+  }
+
+  function choosePreferredImageCandidate(existing, next, baseHref) {
+    const existingScore = getImageCandidateScore(existing.src, existing.width, existing.height, existing.sourceKind, baseHref);
+    const nextScore = getImageCandidateScore(next.src, next.width, next.height, next.sourceKind, baseHref);
+    if (nextScore > existingScore) {
+      return {
+        ...next,
+        alt: next.alt || existing.alt || "",
+        width: Math.max(existing.width || 0, next.width || 0),
+        height: Math.max(existing.height || 0, next.height || 0)
+      };
+    }
+    return {
+      ...existing,
+      alt: existing.alt || next.alt || "",
+      width: Math.max(existing.width || 0, next.width || 0),
+      height: Math.max(existing.height || 0, next.height || 0)
+    };
+  }
+
   function extractCssImageUrls(value) {
     if (!value || value === "none") return [];
     const urls = [];
@@ -181,6 +269,7 @@
     const isImageDocument = String(targetDoc.contentType || "").toLowerCase().startsWith("image/");
     const results = [];
     const seen = new Set();
+    const groupedIndex = new Map();
 
     const addImage = (src, alt = "", width = 0, height = 0, sourceKind = "img") => {
       if (!src) return;
@@ -209,13 +298,23 @@
       if (requiresImageLikeUrl && !isLikelyImageUrl(absoluteSrc)) return;
       if (seen.has(absoluteSrc)) return;
       seen.add(absoluteSrc);
-      results.push({
+
+      const candidate = {
         src: absoluteSrc,
         alt,
         width: Math.max(0, Math.round(Number(width) || 0)),
         height: Math.max(0, Math.round(Number(height) || 0)),
         sourceKind
-      });
+      };
+      const groupKey = getNormalizedImageGroupKey(absoluteSrc, href);
+      const existingIndex = groupedIndex.get(groupKey);
+      if (existingIndex != null) {
+        results[existingIndex] = choosePreferredImageCandidate(results[existingIndex], candidate, href);
+        return;
+      }
+
+      groupedIndex.set(groupKey, results.length);
+      results.push(candidate);
     };
 
     const walkRoot = (root) => {

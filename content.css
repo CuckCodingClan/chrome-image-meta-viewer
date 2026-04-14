@@ -119,6 +119,17 @@
 .imv-list-search {
   display: block;
 }
+.imv-list-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 11px;
+  color: var(--imv-color-secondary);
+  user-select: none;
+}
+.imv-list-toggle input {
+  margin: 0;
+}
 .imv-list-search-row {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
@@ -200,6 +211,7 @@
 .imv-meta { font-size: 12px; overflow: hidden; }
 .imv-url { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 250px; font-weight: 600; }
 .imv-submeta { color: var(--imv-color-secondary); font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 250px; margin-top: 2px; }
+.imv-variant-note { color: var(--imv-color-primary); }
 .imv-detail-layout { display: flex; flex-direction: column; height: 100%; min-height: 0; }
 .imv-meta-scroll { flex: 1; min-height: 0; overflow: auto; }
 .imv-list,
@@ -235,6 +247,7 @@
 .imv-preview-card { flex: 1; min-height: 0; overflow: hidden; background: transparent; border: 0; border-radius: 0; padding: 0; }
 .imv-preview-content { display: grid; grid-template-columns: minmax(0, 1fr) minmax(320px, 380px); gap: 10px; align-items: stretch; height: 100%; min-height: 0; }
 .imv-preview-media {
+  position: relative;
   min-height: 0;
   display: flex;
   align-items: stretch;
@@ -256,7 +269,40 @@
   border-radius: 0;
   padding: 0;
 }
-.imv-preview-image { width: 100%; height: 100%; min-height: 0; object-fit: contain; border-radius: 0; background: transparent; cursor: zoom-in; }
+.imv-preview-media.is-alpha-mode {
+  background-image:
+    linear-gradient(45deg, rgba(255,255,255,0.08) 25%, transparent 25%),
+    linear-gradient(-45deg, rgba(255,255,255,0.08) 25%, transparent 25%),
+    linear-gradient(45deg, transparent 75%, rgba(255,255,255,0.08) 75%),
+    linear-gradient(-45deg, transparent 75%, rgba(255,255,255,0.08) 75%);
+  background-size: 18px 18px;
+  background-position: 0 0, 0 9px, 9px -9px, -9px 0;
+}
+.imv-preview-canvas { width: 100%; height: 100%; min-height: 0; object-fit: contain; background: transparent; cursor: zoom-in; }
+.imv-preview-source { position: absolute; width: 1px; height: 1px; opacity: 0; pointer-events: none; }
+.imv-preview-modes {
+  position: absolute;
+  top: 10px;
+  left: 10px;
+  z-index: 2;
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+  padding: 6px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--imv-color-surface) 88%, transparent);
+  backdrop-filter: blur(4px);
+  -webkit-backdrop-filter: blur(4px);
+}
+.imv-preview-mode-group { position: relative; display: inline-flex; align-items: center; gap: 4px; }
+.imv-preview-mode-btn { border: 1px solid var(--imv-color-border); border-radius: 999px; background: var(--imv-color-surface-soft); color: var(--imv-color-secondary); font-size: 11px; padding: 4px 8px; cursor: pointer; }
+.imv-preview-mode-btn.is-active { color: var(--imv-color-text-strong); border-color: var(--imv-color-primary); box-shadow: 0 0 0 1px var(--imv-color-primary-ring); }
+.imv-preview-mode-cog { width: 24px; height: 24px; display: inline-flex; align-items: center; justify-content: center; padding: 0; border: 1px solid var(--imv-color-border); border-radius: 999px; background: var(--imv-color-surface-soft); cursor: pointer; }
+.imv-preview-mode-cog .imv-btn-glyph { width: 12px; height: 12px; }
+.imv-preview-mode-panel { position: absolute; top: calc(100% + 6px); right: 0; z-index: 3; display: none; gap: 6px; grid-template-columns: repeat(3, 18px); padding: 8px; border: 1px solid var(--imv-color-border); border-radius: 8px; background: color-mix(in srgb, var(--imv-color-surface) 94%, transparent); backdrop-filter: blur(4px); -webkit-backdrop-filter: blur(4px); }
+.imv-preview-mode-panel.is-open { display: grid; }
+.imv-preview-color-chip { width: 18px; height: 18px; padding: 0; border: 1px solid color-mix(in srgb, var(--imv-color-border) 70%, transparent); border-radius: 999px; background: var(--imv-chip-color); cursor: pointer; }
+.imv-preview-color-chip.is-active { box-shadow: 0 0 0 2px var(--imv-color-primary-ring); border-color: var(--imv-color-primary); }
 .imv-fullscreen-image-overlay {
   position: absolute;
   inset: 0;
