@@ -26,6 +26,8 @@
   function toListMetadata(meta) {
     const exif = meta?.exif || {};
     const imageInfo = meta?.imageInfo || {};
+    const xmpFields = imageInfo?.xmpFields || {};
+    const iptcFields = imageInfo?.iptcFields || {};
     const date =
       formatExifDate(exif.DateTimeOriginal) ||
       formatExifDate(exif.DateTimeDigitized) ||
@@ -37,8 +39,29 @@
     const height = toPositiveInt(imageInfo.height) || toPositiveInt(exif.ImageLength) || toPositiveInt(exif.PixelYDimension);
     const fileType = imageInfo.format || (meta?.fetchInfo?.contentType ? String(meta.fetchInfo.contentType).split(";")[0].trim() : "");
     const fileSize = toPositiveInt(meta?.fetchInfo?.contentLength);
+    const searchableFields = [
+      exif.Make,
+      exif.Model,
+      exif.LensModel,
+      exif.Software,
+      exif.Artist,
+      exif.Copyright,
+      xmpFields.title,
+      xmpFields.description,
+      xmpFields.creator,
+      xmpFields.rights,
+      xmpFields.keywords,
+      iptcFields.title,
+      iptcFields.description,
+      iptcFields.creator,
+      iptcFields.rights,
+      iptcFields.keywords
+    ]
+      .flat()
+      .filter((value) => value != null && value !== "")
+      .join(" ");
 
-    return { date, copyright, fileType, width, height, fileSize };
+    return { date, copyright, fileType, width, height, fileSize, searchableFields };
   }
 
   function formatValue(value) {
@@ -122,3 +145,4 @@
     createKeyValueSection
   };
 })(globalThis);
+

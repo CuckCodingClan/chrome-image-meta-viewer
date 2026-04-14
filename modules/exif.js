@@ -1,4 +1,4 @@
-﻿const TYPE_SIZES = {
+const TYPE_SIZES = {
   1: 1, // BYTE
   2: 1, // ASCII
   3: 2, // SHORT
@@ -167,6 +167,14 @@ function toGpsDecimal(coord, ref) {
   return value;
 }
 
+function findTiffHeaderStart(view) {
+  if (view.byteLength < 8) return null;
+  const byteOrder = readAscii(view, 0, 2);
+  if (byteOrder !== "II" && byteOrder !== "MM") return null;
+  const littleEndian = byteOrder === "II";
+  return view.getUint16(2, littleEndian) === 42 ? 0 : null;
+}
+
 function findExifSegment(view) {
   if (view.byteLength < 4) return null;
   if (view.getUint16(0, false) !== 0xffd8) return null; // JPEG SOI
@@ -196,7 +204,7 @@ function findExifSegment(view) {
 
 export function extractExif(arrayBuffer) {
   const view = new DataView(arrayBuffer);
-  const tiffStart = findExifSegment(view);
+  const tiffStart = findTiffHeaderStart(view) ?? findExifSegment(view);
 
   if (tiffStart == null) return {};
   if (tiffStart + 8 > view.byteLength) return {};
@@ -232,3 +240,4 @@ export function extractExif(arrayBuffer) {
 
   return exif;
 }
+

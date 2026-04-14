@@ -5,6 +5,9 @@ import { parseWebpInfo } from "./webp.js";
 import { parseSvgInfo } from "./svg.js";
 import { parseAvifHeifInfo } from "./avif-heif.js";
 import { parseJxlInfo } from "./jxl.js";
+import { parseBmpInfo } from "./bmp.js";
+import { parseIcoInfo } from "./ico.js";
+import { parseTiffInfo } from "./tiff.js";
 
 export function detectImageFormat(bytes) {
   if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return "jpeg";
@@ -24,6 +27,16 @@ export function detectImageFormat(bytes) {
   if (bytes.length >= 6) {
     const head = String.fromCharCode(bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5]);
     if (head === "GIF87a" || head === "GIF89a") return "gif";
+  }
+  if (bytes.length >= 2 && bytes[0] === 0x42 && bytes[1] === 0x4d) return "bmp";
+  if (bytes.length >= 4) {
+    const byteOrder = String.fromCharCode(bytes[0], bytes[1]);
+    const littleMagic = bytes[2] | (bytes[3] << 8);
+    const bigMagic = (bytes[2] << 8) | bytes[3];
+    if ((byteOrder === "II" && littleMagic === 42) || (byteOrder === "MM" && bigMagic === 42)) return "tiff";
+  }
+  if (bytes.length >= 4 && bytes[0] === 0x00 && bytes[1] === 0x00 && bytes[2] === 0x01 && bytes[3] === 0x00) {
+    return "ico";
   }
   if (bytes.length >= 12) {
     const riff = String.fromCharCode(bytes[0], bytes[1], bytes[2], bytes[3]);
@@ -83,9 +96,15 @@ export function parseImageInfo(arrayBuffer, contentType = "") {
                 ? "heif"
                 : (ct.includes("jxl") || ct.includes("jpegxl"))
                   ? "jxl"
-              : ct.includes("svg")
-                ? "svg"
-                : "");
+                  : ct.includes("svg")
+                    ? "svg"
+                    : (ct.includes("bmp") || ct.includes("bitmap"))
+                      ? "bmp"
+                      : (ct.includes("tiff") || ct.includes("tif"))
+                        ? "tiff"
+                        : (ct.includes("icon") || ct.includes("ico") || ct.includes("x-icon"))
+                          ? "ico"
+                          : "");
 
   if (format === "jpeg") return parseJpegInfo(view);
   if (format === "png") return parsePngInfo(view);
@@ -94,5 +113,8 @@ export function parseImageInfo(arrayBuffer, contentType = "") {
   if (format === "avif" || format === "heif") return parseAvifHeifInfo(arrayBuffer);
   if (format === "jxl") return parseJxlInfo(arrayBuffer);
   if (format === "svg") return parseSvgInfo(arrayBuffer);
+  if (format === "bmp") return parseBmpInfo(view);
+  if (format === "ico") return parseIcoInfo(arrayBuffer);
+  if (format === "tiff") return parseTiffInfo(arrayBuffer);
   return format ? { format } : {};
 }

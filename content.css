@@ -1,4 +1,4 @@
-﻿:root {
+:root {
   --imv-color-primary: #c2c8d0;
   --imv-color-secondary: #a1a7af;
   --imv-color-text: #e7edf4;
@@ -66,6 +66,15 @@
   pointer-events: none;
 }
 .imv-header { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 10px 12px; background: var(--imv-color-surface); border-bottom: 1px solid var(--imv-color-border-soft); }
+.imv-header-main { display: grid; gap: 4px; min-width: 0; }
+.imv-status {
+  font-size: 11px;
+  color: var(--imv-color-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: min(60vw, 900px);
+}
 .imv-title {
   margin: 0;
   font-size: 16px;
@@ -78,7 +87,7 @@
 .imv-btn-icon { width: 34px; padding: 6px; display: inline-flex; align-items: center; justify-content: center; }
 .imv-btn-glyph { width: 16px; height: 16px; display: block; filter: invert(95%) sepia(6%) saturate(343%) hue-rotate(181deg) brightness(98%) contrast(93%); }
 .imv-body { display: grid; grid-template-columns: 340px 1fr; gap: 0; min-height: 0; flex: 1; }
-.imv-list { border-right: 1px solid var(--imv-color-border-soft); overflow: auto; padding: 0; background: var(--imv-color-surface-soft); }
+.imv-list { border-right: 1px solid var(--imv-color-border-soft); overflow: hidden; padding: 0; background: var(--imv-color-surface-soft); display: flex; flex-direction: column; min-height: 0; }
 .imv-list-controls {
   position: sticky;
   top: -1px;
@@ -152,6 +161,22 @@
   gap: 6px;
   flex-wrap: wrap;
 }
+.imv-list-action-row {
+  display: flex;
+  padding: 10px;
+  border-top: 1px solid var(--imv-color-border-soft);
+  background: var(--imv-color-surface-soft);
+}
+
+.imv-list-action-btn {
+  width: 100%;
+  justify-content: center;
+  gap: 8px;
+  align-items: center;
+  padding: 8px 10px;
+  font-size: 12px;
+  font-weight: 600;
+}
 .imv-filter-btn {
   border: 1px solid var(--imv-color-border);
   border-radius: 999px;
@@ -166,7 +191,7 @@
   border-color: var(--imv-color-primary);
   box-shadow: 0 0 0 1px var(--imv-color-primary-ring);
 }
-.imv-list-items { display: block; padding: 0 10px 10px 10px; }
+.imv-list-items { display: block; padding: 0 10px 10px 10px; overflow: auto; flex: 1; min-height: 0; }
 .imv-details { overflow: hidden; padding: 12px; }
 .imv-details.imv-details-loading { opacity: 0.88; transition: opacity 120ms ease; }
 .imv-item { display: flex; gap: 8px; padding: 7px; border: 1px solid var(--imv-color-border); border-radius: 8px; margin-bottom: 8px; cursor: pointer; background: var(--imv-color-surface); }
@@ -312,6 +337,7 @@
   .imv-preview-content { grid-template-columns: 1fr; }
   .imv-preview-image { max-height: none; }
 }
+
 
 
 

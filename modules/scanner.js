@@ -17,6 +17,16 @@
   const BG_ATTRS = ["data-bg", "data-background", "data-background-image", "data-lazy-bg"];
   const QUERY_IMAGE_KEYS = ["imgurl", "mediaurl", "image_url", "image", "img"];
   const IMAGE_EXT_RE = /\.(avif|bmp|gif|heic|heif|ico|jpe?g|jfif|jxl|pjpeg|pjp|png|svg|tiff?|webp)(?:$|[?#])/i;
+  const EXTENSION_ORIGIN = (() => {
+    try {
+      if (global.chrome?.runtime?.id && global.chrome?.runtime?.getURL) {
+        return new URL(global.chrome.runtime.getURL("")).origin;
+      }
+    } catch {
+      // Ignore extension API access issues and fall back to no filtering.
+    }
+    return "";
+  })();
 
   function safeAbsoluteUrl(urlText, baseHref) {
     try {
@@ -176,6 +186,7 @@
       if (!src) return;
       const absoluteSrc = safeAbsoluteUrl(src, href);
       if (!absoluteSrc) return;
+      if (EXTENSION_ORIGIN && absoluteSrc.startsWith(`${EXTENSION_ORIGIN}/`)) return;
       if (
         absoluteSrc.startsWith("javascript:") ||
         absoluteSrc.startsWith("mailto:") ||
@@ -293,3 +304,4 @@
     collectImages
   };
 })(globalThis);
+

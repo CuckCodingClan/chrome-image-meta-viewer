@@ -147,6 +147,98 @@ function writeUint32(view, offset, value) {
   view.setUint32(offset, value >>> 0, true);
 }
 
+function normalizeMetadataValue(value) {
+  if (value == null || value === "") return "";
+  if (Array.isArray(value)) return value.map((entry) => normalizeMetadataValue(entry)).filter(Boolean).join(" | ");
+  if (typeof value === "object") return JSON.stringify(value);
+  return String(value);
+}
+
+function escapeCsvCell(value) {
+  const text = normalizeMetadataValue(value);
+  if (!/[",\r\n]/.test(text)) return text;
+  return `"${text.replace(/"/g, '""')}"`;
+}
+
+function buildMetadataSummaryRow(item) {
+  const scan = item?.scan || {};
+  const fetchInfo = item?.fetchInfo || {};
+  const imageInfo = item?.imageInfo || {};
+  const exif = item?.exif || {};
+  const xmpFields = imageInfo?.xmpFields || {};
+  const iptcFields = imageInfo?.iptcFields || {};
+  return {
+    index: item?.index || "",
+    fileName: item?.fileName || "",
+    url: item?.url || "",
+    sourceKind: scan.sourceKind || "",
+    scanWidth: scan.width || "",
+    scanHeight: scan.height || "",
+    alt: scan.alt || "",
+    fetchOk: fetchInfo.ok,
+    fetchStatus: fetchInfo.status || "",
+    contentType: fetchInfo.contentType || "",
+    contentLength: fetchInfo.contentLength || "",
+    lastModified: fetchInfo.lastModified || "",
+    format: imageInfo.format || "",
+    width: imageInfo.width || exif.ImageWidth || exif.PixelXDimension || "",
+    height: imageInfo.height || exif.ImageLength || exif.PixelYDimension || "",
+    bitDepth: imageInfo.bitDepth || exif.BitsPerSample || "",
+    make: exif.Make || "",
+    model: exif.Model || "",
+    lensModel: exif.LensModel || "",
+    software: exif.Software || "",
+    dateTimeOriginal: exif.DateTimeOriginal || exif.DateTimeDigitized || exif.DateTime || "",
+    artist: exif.Artist || xmpFields.creator || iptcFields.creator || "",
+    copyright: exif.Copyright || xmpFields.rights || iptcFields.rights || "",
+    title: xmpFields.title || iptcFields.title || "",
+    description: xmpFields.description || iptcFields.description || "",
+    creator: xmpFields.creator || iptcFields.creator || "",
+    rights: xmpFields.rights || iptcFields.rights || "",
+    keywords: xmpFields.keywords || iptcFields.keywords || "",
+    error: item?.error || ""
+  };
+}
+
+function buildMetadataCsv(rows) {
+  const headers = [
+    'index',
+    'fileName',
+    'url',
+    'sourceKind',
+    'scanWidth',
+    'scanHeight',
+    'alt',
+    'fetchOk',
+    'fetchStatus',
+    'contentType',
+    'contentLength',
+    'lastModified',
+    'format',
+    'width',
+    'height',
+    'bitDepth',
+    'make',
+    'model',
+    'lensModel',
+    'software',
+    'dateTimeOriginal',
+    'artist',
+    'copyright',
+    'title',
+    'description',
+    'creator',
+    'rights',
+    'keywords',
+    'error'
+  ];
+  const lines = [headers.join(',')];
+  for (const row of rows) {
+    lines.push(headers.map((key) => escapeCsvCell(row[key])).join(','));
+  }
+  return lines.join('\r\n');
+}
+
 function buildZip(entries) {
   const encoder = new TextEncoder();
   const now = getDosDateTime(new Date());
@@ -235,6 +327,7 @@ function buildZip(entries) {
 
 chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   (async () => {
+    try {
     if (msg?.type === "GET_IMAGE_METADATA") {
       const url = msg.url;
       const includeDataUrl = Boolean(msg.includeDataUrl);
@@ -280,28 +373,60 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
       let packed = 0;
       let failed = 0;
       const entries = [];
+      const metadataRows = [];
+      const textEncoder = new TextEncoder();
 
       for (let i = 0; i < images.length; i += 1) {
-        const src = images[i]?.src;
+        const image = images[i] || {};
+        const src = image.src;
+        const fileName = src ? fileNameFromUrl(src, i) : `${String(i + 1).padStart(3, "0")}_image.jpg`;
+        const metadataItem = {
+          index: i + 1,
+          fileName,
+          url: src || "",
+          scan: {
+            alt: image.alt || "",
+            width: image.width || 0,
+            height: image.height || 0,
+            sourceKind: image.sourceKind || ""
+          }
+        };
+
         if (!src) {
           failed += 1;
+          metadataItem.error = "Missing image URL.";
+          metadataRows.push(buildMetadataSummaryRow(metadataItem));
           continue;
         }
 
         try {
           const { res, buf } = await fetchBytes(src);
+          metadataItem.fetchInfo = {
+            ok: res.ok,
+            status: res.status,
+            contentType: res.headers.get("content-type") || "",
+            contentLength: res.headers.get("content-length") || "",
+            lastModified: res.headers.get("last-modified") || ""
+          };
           if (!res.ok) {
             failed += 1;
+            metadataItem.error = `Fetch failed with status ${res.status}.`;
+            metadataRows.push(buildMetadataSummaryRow(metadataItem));
             continue;
           }
 
+          metadataItem.exif = await parseExifFromArrayBuffer(buf);
+          metadataItem.imageInfo = parseImageInfo(buf, metadataItem.fetchInfo.contentType);
           entries.push({
-            name: fileNameFromUrl(src, i),
+            name: fileName,
             data: new Uint8Array(buf)
           });
+          metadataRows.push(buildMetadataSummaryRow(metadataItem));
           packed += 1;
-        } catch {
+        } catch (e) {
           failed += 1;
+          metadataItem.error = String(e);
+          metadataRows.push(buildMetadataSummaryRow(metadataItem));
         }
       }
 
@@ -310,27 +435,51 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
         return;
       }
 
+      const summaryJson = {
+        generatedAt: new Date().toISOString(),
+        totalRequested: images.length,
+        exportedImages: packed,
+        failedImages: failed,
+        items: metadataRows
+      };
+      entries.push({
+        name: 'metadata/summary.json',
+        data: textEncoder.encode(JSON.stringify(summaryJson, null, 2))
+      });
+      entries.push({
+        name: 'metadata/summary.csv',
+        data: textEncoder.encode(buildMetadataCsv(metadataRows))
+      });
+
       const zipBytes = buildZip(entries);
-      const zipBlob = new Blob([zipBytes], { type: ZIP_MIME });
-      const zipUrl = URL.createObjectURL(zipBlob);
+      const zipDataUrl = `data:${ZIP_MIME};base64,${arrayBufferToBase64(zipBytes.buffer)}`;
       const stamp = new Date().toISOString().replace(/[:.]/g, "-");
 
       try {
         await chrome.downloads.download({
-          url: zipUrl,
+          url: zipDataUrl,
           filename: `${ZIP_PREFIX}-${stamp}.zip`,
           conflictAction: "uniquify",
           saveAs: true
         });
-        sendResponse({ started: packed, failed, total: images.length, zipped: true });
+        sendResponse({ started: packed, failed, total: images.length, zipped: true, metadataIncluded: true });
       } catch (e) {
         sendResponse({ started: 0, failed: images.length, total: images.length, error: String(e) });
-      } finally {
-        setTimeout(() => URL.revokeObjectURL(zipUrl), 30000);
       }
     }
+  } catch (e) {
+    console.error('Image Metadata Viewer message handler failed:', e);
+    try {
+      sendResponse({ error: String(e) });
+    } catch {
+      // Ignore response delivery issues.
+    }
+  }
   })();
 
   return true;
 });
+
+
+
 

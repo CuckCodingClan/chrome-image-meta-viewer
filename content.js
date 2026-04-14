@@ -1,4 +1,4 @@
-﻿let overlayRoot = null;
+let overlayRoot = null;
 let listEl = null;
 let listItemsEl = null;
 let sortSelectEl = null;
@@ -7,6 +7,7 @@ let searchInputEl = null;
 let searchModeSelectEl = null;
 let detailsEl = null;
 let panelEl = null;
+let statusEl = null;
 let lastScannedImages = [];
 let overlayKeyHandler = null;
 let overlayClosing = false;
@@ -20,7 +21,7 @@ let listColorHydrationToken = 0;
 let listSortKey = "fileName";
 let listSearchQuery = "";
 let listSearchMode = "metadata";
-const FILTER_TYPES = ["jpeg", "png", "svg", "webp", "gif", "avif", "heif", "jxl"];
+const FILTER_TYPES = ["jpeg", "png", "svg", "webp", "gif", "avif", "heif", "jxl", "bmp", "tiff", "ico"];
 const FILE_NAME_COMPARE_OPTIONS = { sensitivity: "base" };
 const listTypeFilters = new Set(FILTER_TYPES);
 const FILTER_LABELS = {
@@ -31,7 +32,10 @@ const FILTER_LABELS = {
   gif: "GIF",
   avif: "AVIF",
   heif: "HEIF",
-  jxl: "JXL"
+  jxl: "JXL",
+  bmp: "BMP",
+  tiff: "TIFF",
+  ico: "ICO"
 };
 const filterButtons = new Map();
 let availableFilterTypes = new Set();
@@ -516,8 +520,11 @@ function attachDetailWheelSwitch(targets) {
   }
 }
 
-function setStatusMessage(_message) {
-  // Status line is intentionally hidden; keep calls as no-op.
+function setStatusMessage(message) {
+  if (!statusEl) return;
+  const text = String(message || '').trim();
+  statusEl.textContent = text;
+  statusEl.style.display = text ? '' : 'none';
 }
 
 function createFullscreenScopeButton(scope, title, iconName, fallbackText) {
@@ -861,6 +868,9 @@ function normalizeListType(fileType, srcUrl) {
   if (raw.includes("avif")) return "avif";
   if (raw.includes("heif") || raw.includes("heic")) return "heif";
   if (raw.includes("jxl") || raw.includes("jpegxl")) return "jxl";
+  if (raw.includes("bmp") || raw.includes("bitmap")) return "bmp";
+  if (raw.includes("tiff") || raw.includes("tif")) return "tiff";
+  if (raw.includes("icon") || raw.includes("ico") || raw.includes("x-icon")) return "ico";
   const lowerName = getFileName(srcUrl).toLowerCase();
   if (lowerName.endsWith(".jpg") || lowerName.endsWith(".jpeg")) return "jpeg";
   if (lowerName.endsWith(".png")) return "png";
@@ -870,6 +880,9 @@ function normalizeListType(fileType, srcUrl) {
   if (lowerName.endsWith(".avif")) return "avif";
   if (lowerName.endsWith(".heif") || lowerName.endsWith(".heic")) return "heif";
   if (lowerName.endsWith(".jxl")) return "jxl";
+  if (lowerName.endsWith(".bmp")) return "bmp";
+  if (lowerName.endsWith(".tif") || lowerName.endsWith(".tiff")) return "tiff";
+  if (lowerName.endsWith(".ico")) return "ico";
   return "";
 }
 
@@ -971,7 +984,8 @@ function applyListSortAndFilter(items) {
         listMeta.fileType,
         listMeta.date,
         listMeta.copyright,
-        dimensions
+        dimensions,
+        listMeta.searchableFields
       ]
         .filter(Boolean)
         .join(" ")
@@ -1388,18 +1402,24 @@ async function downloadAllImages() {
     return;
   }
 
-  setStatusMessage(`Preparing ZIP for ${lastScannedImages.length} image(s)...`);
+  if (!visibleListImages.length) {
+    setStatusMessage("No visible images to export. Adjust filters or search first.");
+    return;
+  }
+
+  const exportImages = visibleListImages.slice();
+  setStatusMessage(`Preparing ZIP for ${exportImages.length} visible image(s)...`);
   try {
     const result = await chrome.runtime.sendMessage({
       type: "DOWNLOAD_IMAGES_ZIP",
-      images: lastScannedImages
+      images: exportImages
     });
     if (result?.error) {
       setStatusMessage(`ZIP export failed: ${result.error}`);
       return;
     }
     setStatusMessage(
-      `ZIP download started with ${result?.started ?? 0}/${result?.total ?? lastScannedImages.length} image(s).` +
+      `ZIP download started with ${result?.started ?? 0}/${result?.total ?? exportImages.length} visible image(s).` +
       ((result?.failed ?? 0) > 0 ? ` Failed: ${result.failed}.` : "")
     );
   } catch (e) {
@@ -1460,6 +1480,7 @@ function closeOverlay() {
       availableFilterTypes = new Set();
       visibleListImages = [];
       detailsEl = null;
+      statusEl = null;
       panelEl = null;
       listRenderToken += 1;
       listHydrationToken += 1;
@@ -1506,8 +1527,15 @@ function openOverlay(initialSelectedSrc) {
   title.className = "imv-title";
   title.textContent = "Image Metadata Viewer";
 
+  const headerMain = document.createElement("div");
+  headerMain.className = "imv-header-main";
+
   const actions = document.createElement("div");
   actions.className = "imv-actions";
+
+  statusEl = document.createElement("div");
+  statusEl.className = "imv-status";
+  statusEl.style.display = "none";
 
   const scanBtn = document.createElement("button");
   scanBtn.className = "imv-btn imv-btn-icon";
@@ -1515,13 +1543,6 @@ function openOverlay(initialSelectedSrc) {
   scanBtn.setAttribute("aria-label", "Rescan page");
   setButtonIcon(scanBtn, "reload.svg", "Scan");
   scanBtn.addEventListener("click", () => scanNow());
-
-  const downloadBtn = document.createElement("button");
-  downloadBtn.className = "imv-btn imv-btn-icon";
-  downloadBtn.title = "Download ZIP";
-  downloadBtn.setAttribute("aria-label", "Download ZIP");
-  setButtonIcon(downloadBtn, "download-all.svg", "ZIP");
-  downloadBtn.addEventListener("click", downloadAllImages);
 
   const closeBtn = document.createElement("button");
   closeBtn.className = "imv-btn imv-btn-icon";
@@ -1531,9 +1552,10 @@ function openOverlay(initialSelectedSrc) {
   closeBtn.addEventListener("click", closeOverlay);
 
   actions.appendChild(scanBtn);
-  actions.appendChild(downloadBtn);
   actions.appendChild(closeBtn);
-  header.appendChild(title);
+  headerMain.appendChild(title);
+  headerMain.appendChild(statusEl);
+  header.appendChild(headerMain);
   header.appendChild(actions);
 
   const body = document.createElement("div");
@@ -1638,6 +1660,20 @@ function openOverlay(initialSelectedSrc) {
 
   filterBarEl = document.createElement("div");
   filterBarEl.className = "imv-list-filters";
+
+  const listActionRow = document.createElement("div");
+  listActionRow.className = "imv-list-action-row";
+
+  const downloadBtn = document.createElement("button");
+  downloadBtn.className = "imv-btn imv-list-action-btn";
+  downloadBtn.type = "button";
+  downloadBtn.title = "Download all visible images as ZIP";
+  downloadBtn.setAttribute("aria-label", "Download all visible images as ZIP");
+  setButtonIcon(downloadBtn, "download-all.svg", "ZIP");
+  downloadBtn.appendChild(document.createTextNode("Download All"));
+  downloadBtn.addEventListener("click", downloadAllImages);
+  listActionRow.appendChild(downloadBtn);
+
   filterButtons.clear();
   for (const key of FILTER_TYPES) {
     const btn = document.createElement("button");
@@ -1682,6 +1718,7 @@ function openOverlay(initialSelectedSrc) {
   listControls.appendChild(filterBarEl);
   listEl.appendChild(listControls);
   listEl.appendChild(listItemsEl);
+  listEl.appendChild(listActionRow);
 
   detailsEl = document.createElement("div");
   detailsEl.className = "imv-details";
@@ -1749,14 +1786,6 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     sendResponse({ ok: true });
   }
 });
-
-
-
-
-
-
-
-
 
 
 
