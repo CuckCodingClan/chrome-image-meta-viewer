@@ -15,6 +15,7 @@
 - Extracts EXIF metadata, including common capture fields like date, camera make/model, lens, aperture, shutter speed, focal length, ISO, white balance, copyright, artist, software, orientation, and GPS coordinates when present.
 - Extracts embedded XMP and IPTC fields where supported, including title, description, creator, rights, and keywords.
 - Shows Lightroom-style develop adjustments when they are present in embedded XMP metadata.
+- Adds extra metadata views for raw EXIF/XMP/IPTC dumps plus image-analysis summaries such as dominant colors, transparency, average color statistics, numeric tone/channel analysis, and structure/balance summaries.
 - Parses format-specific details for supported image types, including JPEG, PNG, GIF, WEBP, SVG, AVIF, HEIF, JXL, BMP, TIFF, and ICO.
 - Computes average brightness, saturation, and hue from image pixels for list sorting.
 - Opens a larger preview view for the selected image and supports fullscreen viewing.
@@ -34,9 +35,8 @@ Possible future items to track here:
 5. More export options, such as extra summary formats and richer scan-source data in exports.
 6. Better duplicate detection and grouping, including repeated URLs and near-duplicate variants with noisy query strings.
 7. Richer search, such as format aliases, dimension-aware matching, and fielded search for camera/lens/ISO-style queries.
-8. More metadata views, including raw EXIF/XMP/IPTC dumps, dominant colors, transparency summaries, and numeric scope statistics.
+8. Further metadata views, such as deeper scope statistics and additional analysis summaries beyond the current tone/channel and structure readouts.
 9. Better list workflows, such as multi-select, favorites, bulk actions, and quick-copy actions for source URLs or metadata.
 10. Additional parser depth for supported formats, including richer TIFF details and cursor-specific handling.
 11. More keyboard shortcuts and navigation controls for common power-user actions.
-
-
+12. OCR support for extracting text from images, with room for future search and export integration.

@@ -111,6 +111,53 @@
     }
   }
 
+  function rgbToHsv(r, g, b) {
+    const rn = r / 255;
+    const gn = g / 255;
+    const bn = b / 255;
+    const max = Math.max(rn, gn, bn);
+    const min = Math.min(rn, gn, bn);
+    const d = max - min;
+    let h = 0;
+    if (d > 0) {
+      if (max === rn) h = ((gn - bn) / d + (gn < bn ? 6 : 0)) * 60;
+      else if (max === gn) h = ((bn - rn) / d + 2) * 60;
+      else h = ((rn - gn) / d + 4) * 60;
+    }
+    const s = max === 0 ? 0 : d / max;
+    return { h, s, v: max };
+  }
+
+  function hsvToRgb(h, s, v) {
+    const hue = ((Number(h) || 0) % 360 + 360) % 360;
+    const sat = Math.max(0, Math.min(1, Number(s) || 0));
+    const val = Math.max(0, Math.min(1, Number(v) || 0));
+    const c = val * sat;
+    const x = c * (1 - Math.abs(((hue / 60) % 2) - 1));
+    const m = val - c;
+    let r1 = 0;
+    let g1 = 0;
+    let b1 = 0;
+    if (hue < 60) {
+      r1 = c; g1 = x;
+    } else if (hue < 120) {
+      r1 = x; g1 = c;
+    } else if (hue < 180) {
+      g1 = c; b1 = x;
+    } else if (hue < 240) {
+      g1 = x; b1 = c;
+    } else if (hue < 300) {
+      r1 = x; b1 = c;
+    } else {
+      r1 = c; b1 = x;
+    }
+    return {
+      r: Math.round((r1 + m) * 255),
+      g: Math.round((g1 + m) * 255),
+      b: Math.round((b1 + m) * 255)
+    };
+  }
+
   function blurTrace3x3(src, width, height) {
     const out = new Float32Array(src.length);
     const kernel = [
@@ -457,7 +504,7 @@
     };
 
     const drawAnalogConnectors = () => {
-      // Per-segment luma shading: preserves analog feel while making brightness reflect signal level.
+      // Keep waveform traces at a fixed full value so vertical position no longer changes trace brightness.
       const maxRows = 90;
       const maxCols = 900;
       const rowStep = Math.max(1, Math.floor(sampleH / maxRows));
@@ -475,7 +522,6 @@
         let prevR = 0;
         let prevG = 0;
         let prevB = 0;
-        let prevLum = 0;
         for (let x = 0; x < sampleW; x += xStep) {
           const idx = (y * sampleW + x) * 4;
           const r = pixelData[idx];
@@ -485,24 +531,12 @@
           const px = plotLeft + (x / Math.max(sampleW - 1, 1)) * Math.max(1, plotWidth - 1);
           const py = ((255 - lum) / 255) * (height - 1);
           if (hasPrev) {
-            const midLum = Math.max(0, Math.min(1, ((prevLum + lum) * 0.5) / 255));
             const midR = Math.round((prevR + r) * 0.5);
             const midG = Math.round((prevG + g) * 0.5);
             const midB = Math.round((prevB + b) * 0.5);
-            const lightnessGain = 0.2 + 1.35 * Math.pow(midLum, 1.3);
-            const shadowLiftAmount = (1 - midLum) * shadowLift;
-            let outR = midR * lightnessGain + shadowLiftAmount;
-            let outG = midG * lightnessGain + shadowLiftAmount;
-            let outB = midB * lightnessGain + shadowLiftAmount;
-            const peak = Math.max(outR, outG, outB, 1);
-            if (peak > 255) {
-              const norm = 255 / peak;
-              outR *= norm;
-              outG *= norm;
-              outB *= norm;
-            }
-            const alpha = lineAlpha * (0.2 + 1.45 * Math.pow(midLum, 1.2));
-            ctx.strokeStyle = `rgba(${clamp255(outR)},${clamp255(outG)},${clamp255(outB)},${alpha})`;
+            const hsv = rgbToHsv(midR, midG, midB);
+            const fullValueColor = hsvToRgb(hsv.h, hsv.s, 1);
+            ctx.strokeStyle = `rgba(${clamp255(fullValueColor.r)},${clamp255(fullValueColor.g)},${clamp255(fullValueColor.b)},${lineAlpha})`;
             ctx.beginPath();
             ctx.moveTo(prevPx, prevPy);
             ctx.lineTo(px, py);
@@ -514,7 +548,6 @@
           prevR = r;
           prevG = g;
           prevB = b;
-          prevLum = lum;
         }
       }
     };

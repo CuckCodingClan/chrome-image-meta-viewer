@@ -92,6 +92,15 @@ function getDisplayName(urlText) {
   return "Unknown image";
 }
 
+function getSourceHost(urlText) {
+  try {
+    const u = new URL(urlText, window.location.href);
+    return u.host || u.hostname || "";
+  } catch {
+    return "";
+  }
+}
+
 function toListMetadata(meta) {
   return shared.toListMetadata(meta);
 }
@@ -479,6 +488,471 @@ function buildDevelopAdjustmentsSection(imageInfo) {
   return createKeyValueSection("Develop Adjustments", entries);
 }
 
+function formatPercent(value) {
+  const n = Number(value);
+  if (!Number.isFinite(n)) return "";
+  return `${n.toFixed(1).replace(/\.0$/, "")}%`;
+}
+
+function formatHueDegrees(value) {
+  const n = Number(value);
+  if (!Number.isFinite(n) || n < 0) return "";
+  return `${Math.round(n)}deg`;
+}
+
+function formatRangePercent(minValue, maxValue) {
+  const min = Number(minValue);
+  const max = Number(maxValue);
+  if (!Number.isFinite(min) || !Number.isFinite(max)) return "";
+  return `${Math.round(min)}-${Math.round(max)}%`;
+}
+
+function describeColorBalance(redPercent, greenPercent, bluePercent) {
+  const r = Number(redPercent);
+  const g = Number(greenPercent);
+  const b = Number(bluePercent);
+  if (![r, g, b].every((value) => Number.isFinite(value))) return "";
+  const spread = Math.max(r, g, b) - Math.min(r, g, b);
+  if (spread < 3) return "Neutral";
+  if (r > g + 2 && r > b + 2) return "Warm";
+  if (b > r + 2 && b > g + 2) return "Cool";
+  if (g > r + 2 && g > b + 2) return "Green Cast";
+  if (r > g && b > g) return "Magenta Cast";
+  if (r > b && g > b) return "Yellow Bias";
+  if (b > r && g > r) return "Cyan Bias";
+  return "Mixed";
+}
+
+function createInlineKeyValueList(entries) {
+  const list = document.createElement("div");
+  list.className = "imv-kv-list";
+  for (const [key, value] of Object.entries(entries || {})) {
+    if (value == null || value === "") continue;
+    const row = document.createElement("div");
+    row.className = "imv-kv-row";
+
+    const keyEl = document.createElement("div");
+    keyEl.className = "imv-kv-key";
+    keyEl.textContent = key;
+
+    const valueEl = document.createElement("div");
+    valueEl.className = "imv-kv-value";
+    valueEl.textContent = value;
+
+    row.appendChild(keyEl);
+    row.appendChild(valueEl);
+    list.appendChild(row);
+  }
+  return list.childElementCount ? list : null;
+}
+
+function createRawMetadataSection(title, value) {
+  if (!value || typeof value !== "object") return null;
+  const keys = Object.keys(value);
+  if (!keys.length) return null;
+
+  const card = document.createElement("section");
+  card.className = "imv-section-card";
+
+  const heading = document.createElement("h3");
+  heading.className = "imv-section-title";
+  heading.textContent = title;
+  card.appendChild(heading);
+
+  const pre = document.createElement("pre");
+  pre.className = "imv-raw-metadata";
+  pre.textContent = JSON.stringify(value, null, 2);
+  card.appendChild(pre);
+
+  return card;
+}
+
+function createImageAnalysisCard() {
+  const card = document.createElement("section");
+  card.className = "imv-section-card";
+
+  const heading = document.createElement("h3");
+  heading.className = "imv-section-title";
+  heading.textContent = "Image Analysis";
+  card.appendChild(heading);
+
+  const body = document.createElement("div");
+  body.className = "imv-analysis-body";
+  const note = document.createElement("div");
+  note.className = "imv-empty-note";
+  note.textContent = "Analyzing image pixels...";
+  body.appendChild(note);
+  card.appendChild(body);
+
+  return { card, body };
+}
+
+function renderImageAnalysisCard(target, analysis) {
+  if (!target) return;
+  target.innerHTML = "";
+
+  if (!analysis) {
+    const note = document.createElement("div");
+    note.className = "imv-empty-note";
+    note.textContent = "Image analysis is not available for this file.";
+    target.appendChild(note);
+    return;
+  }
+
+  const overviewList = createInlineKeyValueList({
+    "Transparency": analysis.hasAlpha ? "Yes" : "No",
+    "Fully Transparent": analysis.hasAlpha ? formatPercent(analysis.transparentPercent) : "",
+    "Partially Transparent": analysis.hasAlpha ? formatPercent(analysis.translucentPercent) : "",
+    "Fully Opaque": analysis.hasAlpha ? formatPercent(analysis.opaquePercent) : "",
+    "Avg Brightness": formatPercent(analysis.brightness),
+    "Avg Saturation": formatPercent(analysis.saturation),
+    "Avg Hue": formatHueDegrees(analysis.hue),
+    "Luma Range": formatRangePercent(analysis.lumaMinPercent, analysis.lumaMaxPercent),
+    "Shadow Area": formatPercent(analysis.shadowPercent),
+    "Highlight Area": formatPercent(analysis.highlightPercent),
+    "Black Clip": formatPercent(analysis.blackClipPercent),
+    "White Clip": formatPercent(analysis.whiteClipPercent)
+  });
+  if (overviewList) target.appendChild(overviewList);
+
+  const structureHeading = document.createElement("div");
+  structureHeading.className = "imv-analysis-subtitle";
+  structureHeading.textContent = "Structure";
+  target.appendChild(structureHeading);
+
+  const structureGrid = document.createElement("div");
+  structureGrid.className = "imv-analysis-grid";
+  const structureEntries = [
+    { label: "Contrast", value: formatPercent(analysis.contrastPercent) },
+    { label: "Dyn Range", value: formatPercent(analysis.dynamicRangePercent) },
+    { label: "Edge Density", value: formatPercent(analysis.edgeDensityPercent) },
+    { label: "Color Balance", value: analysis.colorBalance || "" }
+  ];
+  for (const entry of structureEntries) {
+    if (!entry.value) continue;
+    const item = document.createElement("div");
+    item.className = "imv-analysis-grid-item";
+
+    const label = document.createElement("div");
+    label.className = "imv-analysis-grid-label";
+    label.textContent = entry.label;
+
+    const value = document.createElement("div");
+    value.className = "imv-analysis-grid-value";
+    value.textContent = entry.value;
+
+    item.appendChild(label);
+    item.appendChild(value);
+    structureGrid.appendChild(item);
+  }
+  if (structureGrid.childElementCount) target.appendChild(structureGrid);
+
+  const channelHeading = document.createElement("div");
+  channelHeading.className = "imv-analysis-subtitle";
+  channelHeading.textContent = "Channels";
+  target.appendChild(channelHeading);
+
+  const channelGrid = document.createElement("div");
+  channelGrid.className = "imv-analysis-grid";
+  const channelEntries = [
+    { label: "Red Avg", value: formatPercent(analysis.redAveragePercent) },
+    { label: "Green Avg", value: formatPercent(analysis.greenAveragePercent) },
+    { label: "Blue Avg", value: formatPercent(analysis.blueAveragePercent) },
+    { label: "Red Peak", value: formatPercent(analysis.redPeakPercent) },
+    { label: "Green Peak", value: formatPercent(analysis.greenPeakPercent) },
+    { label: "Blue Peak", value: formatPercent(analysis.bluePeakPercent) }
+  ];
+  for (const entry of channelEntries) {
+    if (!entry.value) continue;
+    const item = document.createElement("div");
+    item.className = "imv-analysis-grid-item";
+
+    const label = document.createElement("div");
+    label.className = "imv-analysis-grid-label";
+    label.textContent = entry.label;
+
+    const value = document.createElement("div");
+    value.className = "imv-analysis-grid-value";
+    value.textContent = entry.value;
+
+    item.appendChild(label);
+    item.appendChild(value);
+    channelGrid.appendChild(item);
+  }
+  if (channelGrid.childElementCount) target.appendChild(channelGrid);
+
+  if (Array.isArray(analysis.dominantColors) && analysis.dominantColors.length) {
+    const paletteHeading = document.createElement("div");
+    paletteHeading.className = "imv-analysis-subtitle";
+    paletteHeading.textContent = "Dominant Colors";
+    target.appendChild(paletteHeading);
+
+    const palette = document.createElement("div");
+    palette.className = "imv-analysis-palette";
+    for (const color of analysis.dominantColors) {
+      const swatch = document.createElement("button");
+      swatch.className = "imv-palette-swatch";
+      swatch.type = "button";
+      swatch.style.background = color.hex;
+      swatch.style.color = getReadableTextColor(color.hex);
+      swatch.title = `Click to copy ${color.hex}`;
+      swatch.setAttribute("aria-label", `Copy color ${color.hex}`);
+
+      const label = document.createElement("span");
+      label.className = "imv-palette-label";
+      label.textContent = color.hex;
+      swatch.appendChild(label);
+
+      swatch.addEventListener("click", async () => {
+        const copied = await copyTextToClipboard(color.hex);
+        const message = copied ? `Copied ${color.hex}` : `Could not copy ${color.hex}`;
+        swatch.title = message;
+        setStatusMessage(message);
+        window.setTimeout(() => {
+          if (!swatch.isConnected) return;
+          swatch.title = `Click to copy ${color.hex}`;
+        }, 1200);
+      });
+
+      palette.appendChild(swatch);
+    }
+    target.appendChild(palette);
+  }
+}
+
+async function copyTextToClipboard(text) {
+  const value = String(text || "").trim();
+  if (!value) return false;
+  try {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(value);
+      return true;
+    }
+  } catch {}
+
+  try {
+    const input = document.createElement("textarea");
+    input.value = value;
+    input.setAttribute("readonly", "");
+    input.style.position = "fixed";
+    input.style.opacity = "0";
+    document.body.appendChild(input);
+    input.focus();
+    input.select();
+    const copied = document.execCommand("copy");
+    input.remove();
+    return Boolean(copied);
+  } catch {
+    return false;
+  }
+}
+
+function getReadableTextColor(hex) {
+  const match = /^#?([0-9a-f]{6})$/i.exec(String(hex || ""));
+  if (!match) return "#F3F7FB";
+  const value = match[1];
+  const r = parseInt(value.slice(0, 2), 16);
+  const g = parseInt(value.slice(2, 4), 16);
+  const b = parseInt(value.slice(4, 6), 16);
+  const luminance = (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255;
+  return luminance > 0.58 ? "#15171A" : "#F3F7FB";
+}
+
+function toHexByte(value) {
+  const n = Math.max(0, Math.min(255, Math.round(Number(value) || 0)));
+  return n.toString(16).padStart(2, "0").toUpperCase();
+}
+
+function analyzePixelSourceData(data, width = 0, height = 0) {
+  if (!data || !data.length) return null;
+
+  const sampleWidth = Math.max(0, Number(width) || 0);
+  const sampleHeight = Math.max(0, Number(height) || 0);
+  const lumaMap = sampleWidth > 0 && sampleHeight > 0 ? new Float32Array(sampleWidth * sampleHeight) : null;
+  let visiblePixels = 0;
+  let transparentPixels = 0;
+  let translucentPixels = 0;
+  let opaquePixels = 0;
+  let lumSum = 0;
+  let lumSqSum = 0;
+  let satSum = 0;
+  let hueX = 0;
+  let hueY = 0;
+  let hueWeight = 0;
+  let rSum = 0;
+  let gSum = 0;
+  let bSum = 0;
+  let rPeak = 0;
+  let gPeak = 0;
+  let bPeak = 0;
+  let lumaMin = 255;
+  let lumaMax = 0;
+  let shadowPixels = 0;
+  let highlightPixels = 0;
+  let blackClipPixels = 0;
+  let whiteClipPixels = 0;
+  let edgePixels = 0;
+  let strongEdgePixels = 0;
+  const buckets = new Map();
+
+  for (let i = 0; i < data.length; i += 4) {
+    const a = data[i + 3];
+    if (a <= 0) {
+      transparentPixels += 1;
+      continue;
+    }
+
+    visiblePixels += 1;
+    if (a >= 250) opaquePixels += 1;
+    else translucentPixels += 1;
+
+    const r = data[i];
+    const g = data[i + 1];
+    const b = data[i + 2];
+    const alphaWeight = a / 255;
+    const lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    const hsv = rgbToHsv(r, g, b);
+    const pixelIndex = i / 4;
+
+    if (lumaMap) lumaMap[pixelIndex] = lum;
+    rSum += r * alphaWeight;
+    gSum += g * alphaWeight;
+    bSum += b * alphaWeight;
+    rPeak = Math.max(rPeak, r);
+    gPeak = Math.max(gPeak, g);
+    bPeak = Math.max(bPeak, b);
+    lumaMin = Math.min(lumaMin, lum);
+    lumaMax = Math.max(lumaMax, lum);
+    if (lum <= 64) shadowPixels += 1;
+    if (lum >= 192) highlightPixels += 1;
+    if (lum <= 8) blackClipPixels += 1;
+    if (lum >= 247) whiteClipPixels += 1;
+
+    lumSum += lum * alphaWeight;
+    lumSqSum += lum * lum * alphaWeight;
+    satSum += hsv.s * alphaWeight;
+    if (hsv.s > 0.01) {
+      const rad = (hsv.h * Math.PI) / 180;
+      const weight = hsv.s * alphaWeight;
+      hueX += Math.cos(rad) * weight;
+      hueY += Math.sin(rad) * weight;
+      hueWeight += weight;
+    }
+
+    const rq = Math.min(255, Math.round(r / 32) * 32);
+    const gq = Math.min(255, Math.round(g / 32) * 32);
+    const bq = Math.min(255, Math.round(b / 32) * 32);
+    const key = `${rq},${gq},${bq}`;
+    buckets.set(key, (buckets.get(key) || 0) + alphaWeight);
+  }
+
+  const totalPixels = visiblePixels + transparentPixels;
+  if (!totalPixels) return null;
+
+  if (lumaMap && sampleWidth > 1 && sampleHeight > 1) {
+    for (let y = 1; y < sampleHeight; y += 1) {
+      for (let x = 1; x < sampleWidth; x += 1) {
+        const idx = y * sampleWidth + x;
+        const here = lumaMap[idx];
+        const left = lumaMap[idx - 1];
+        const up = lumaMap[idx - sampleWidth];
+        const grad = Math.abs(here - left) + Math.abs(here - up);
+        edgePixels += 1;
+        if (grad >= 44) strongEdgePixels += 1;
+      }
+    }
+  }
+
+  let hue = -1;
+  if (hueWeight > 0) {
+    const deg = (Math.atan2(hueY, hueX) * 180) / Math.PI;
+    hue = (deg + 360) % 360;
+  }
+
+  const dominantColors = Array.from(buckets.entries())
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, 5)
+    .map(([key]) => {
+      const [r, g, b] = key.split(",").map((part) => Number(part) || 0);
+      return { hex: `#${toHexByte(r)}${toHexByte(g)}${toHexByte(b)}` };
+    });
+
+  const avgLum = visiblePixels ? lumSum / visiblePixels : 0;
+  const lumVariance = visiblePixels ? Math.max(0, lumSqSum / visiblePixels - avgLum * avgLum) : 0;
+  const redAveragePercent = visiblePixels ? (rSum / visiblePixels / 255) * 100 : -1;
+  const greenAveragePercent = visiblePixels ? (gSum / visiblePixels / 255) * 100 : -1;
+  const blueAveragePercent = visiblePixels ? (bSum / visiblePixels / 255) * 100 : -1;
+
+  return {
+    visiblePixels,
+    hasAlpha: transparentPixels > 0 || translucentPixels > 0,
+    transparentPercent: (transparentPixels / totalPixels) * 100,
+    translucentPercent: (translucentPixels / totalPixels) * 100,
+    opaquePercent: (opaquePixels / totalPixels) * 100,
+    brightness: visiblePixels ? (lumSum / visiblePixels / 255) * 100 : -1,
+    saturation: visiblePixels ? (satSum / visiblePixels) * 100 : -1,
+    hue,
+    contrastPercent: Math.sqrt(lumVariance) / 255 * 100,
+    dynamicRangePercent: visiblePixels ? ((lumaMax - lumaMin) / 255) * 100 : -1,
+    edgeDensityPercent: edgePixels ? (strongEdgePixels / edgePixels) * 100 : -1,
+    colorBalance: describeColorBalance(redAveragePercent, greenAveragePercent, blueAveragePercent),
+    lumaMinPercent: visiblePixels ? (lumaMin / 255) * 100 : -1,
+    lumaMaxPercent: visiblePixels ? (lumaMax / 255) * 100 : -1,
+    shadowPercent: visiblePixels ? (shadowPixels / visiblePixels) * 100 : -1,
+    highlightPercent: visiblePixels ? (highlightPixels / visiblePixels) * 100 : -1,
+    blackClipPercent: visiblePixels ? (blackClipPixels / visiblePixels) * 100 : -1,
+    whiteClipPercent: visiblePixels ? (whiteClipPixels / visiblePixels) * 100 : -1,
+    redAveragePercent,
+    greenAveragePercent,
+    blueAveragePercent,
+    redPeakPercent: (rPeak / 255) * 100,
+    greenPeakPercent: (gPeak / 255) * 100,
+    bluePeakPercent: (bPeak / 255) * 100,
+    dominantColors
+  };
+}
+
+async function computeImageAnalysisFromSource(sourceUrl) {
+  try {
+    const img = new Image();
+    img.decoding = "async";
+    img.referrerPolicy = "no-referrer";
+    if (!String(sourceUrl || "").startsWith("data:")) img.crossOrigin = "anonymous";
+    await new Promise((resolve, reject) => {
+      img.onload = () => resolve();
+      img.onerror = () => reject(new Error("image load failed"));
+      img.src = sourceUrl;
+    });
+    if (!img.naturalWidth || !img.naturalHeight) return null;
+
+    const maxEdge = 96;
+    const scale = Math.min(1, maxEdge / Math.max(img.naturalWidth, img.naturalHeight));
+    const w = Math.max(1, Math.round(img.naturalWidth * scale));
+    const h = Math.max(1, Math.round(img.naturalHeight * scale));
+    const canvas = document.createElement("canvas");
+    canvas.width = w;
+    canvas.height = h;
+    const ctx = canvas.getContext("2d", { willReadFrequently: true });
+    if (!ctx) return null;
+
+    ctx.drawImage(img, 0, 0, w, h);
+    return analyzePixelSourceData(ctx.getImageData(0, 0, w, h).data, w, h);
+  } catch {
+    return null;
+  }
+}
+
+function queueImageAnalysis(target, sourceUrl) {
+  if (!target) return;
+  const sourceKey = safeAbsoluteUrl(sourceUrl) || String(sourceUrl || "");
+  target.dataset.analysisSource = sourceKey;
+  computeImageAnalysisFromSource(sourceUrl).then((analysis) => {
+    if (!target.isConnected) return;
+    if (target.dataset.analysisSource !== sourceKey) return;
+    renderImageAnalysisCard(target, analysis);
+  });
+}
+
 function selectAdjacentImage(step) {
   const source = visibleListImages.length ? visibleListImages : lastScannedImages;
   if (!source.length) return false;
@@ -582,6 +1056,41 @@ function requestFullscreenScopeChange(scopeType) {
     target.click();
     updateFullscreenScopeControls();
   }
+}
+const SCOPE_SHORTCUT_ORDER = ["histogram", "waveform", "vectorscope"];
+
+function isTypingTarget(target) {
+  const el = target && target.nodeType === 1 ? target : null;
+  if (!el) return false;
+  const tag = String(el.tagName || "").toLowerCase();
+  return tag === "input" || tag === "textarea" || tag === "select" || Boolean(el.isContentEditable);
+}
+
+function getCurrentScopeCanvas() {
+  if (fullscreenImageOverlayEl?.dataset?.fullscreenKey === "scope" && fullscreenImageOverlayEl.__sourceScopeCanvas) {
+    return fullscreenImageOverlayEl.__sourceScopeCanvas;
+  }
+  return detailsEl?.querySelector?.(".imv-scope-canvas") || null;
+}
+
+function requestScopeChange(scopeType) {
+  const scopeCanvas = getCurrentScopeCanvas();
+  if (!scopeCanvas) return false;
+  const buttons = getScopeButtonsForCanvas(scopeCanvas);
+  const target = buttons.find((btn) => btn.dataset.scope === scopeType);
+  if (!target) return false;
+  target.click();
+  updateFullscreenScopeControls();
+  return true;
+}
+
+function cycleScope(step) {
+  const scopeCanvas = getCurrentScopeCanvas();
+  if (!scopeCanvas) return false;
+  const activeScope = getActiveScopeForCanvas(scopeCanvas);
+  const currentIndex = Math.max(0, SCOPE_SHORTCUT_ORDER.indexOf(activeScope));
+  const nextIndex = (currentIndex + step + SCOPE_SHORTCUT_ORDER.length) % SCOPE_SHORTCUT_ORDER.length;
+  return requestScopeChange(SCOPE_SHORTCUT_ORDER[nextIndex]);
 }
 
 function closeFullscreenImage() {
@@ -1074,7 +1583,10 @@ function renderMetadata(img, meta) {
   const previewContent = document.createElement("div");
   previewContent.className = "imv-preview-content";
 
-  previewContent.appendChild(preview);
+  const previewMedia = document.createElement("div");
+  previewMedia.className = "imv-preview-media";
+  previewMedia.appendChild(preview);
+  previewContent.appendChild(previewMedia);
 
   const scopeColumn = document.createElement("div");
   scopeColumn.className = "imv-preview-side";
@@ -1085,12 +1597,33 @@ function renderMetadata(img, meta) {
   const imageSection = createKeyValueSection("Image", {
     fileName: getFileName(img.src),
     alt: img.alt || "",
+    host: getSourceHost(img.src),
     sourceUrl: img.src,
     dimensions: `${resolvedWidth} x ${resolvedHeight}`,
     aspectRatio: formatAspectRatio(resolvedWidth, resolvedHeight)
   });
   imageSection.classList.add("imv-image-section");
+  const hostValueEl = imageSection.querySelector('.imv-kv-row[data-key="host"] .imv-kv-value');
   const sourceUrlValueEl = imageSection.querySelector('.imv-kv-row[data-key="sourceUrl"] .imv-kv-value');
+  let sourceOrigin = "";
+  try {
+    sourceOrigin = new URL(img.src, window.location.href).origin || "";
+  } catch {
+    sourceOrigin = "";
+  }
+  if (hostValueEl && sourceOrigin) {
+    hostValueEl.classList.add("imv-link-value");
+    hostValueEl.title = sourceOrigin;
+    hostValueEl.setAttribute("role", "link");
+    hostValueEl.tabIndex = 0;
+    const openHostUrl = () => window.open(sourceOrigin, "_blank", "noopener,noreferrer");
+    hostValueEl.addEventListener("click", openHostUrl);
+    hostValueEl.addEventListener("keydown", (event) => {
+      if (event.key !== "Enter" && event.key !== " ") return;
+      event.preventDefault();
+      openHostUrl();
+    });
+  }
   if (sourceUrlValueEl) {
     sourceUrlValueEl.classList.add("imv-link-value");
     sourceUrlValueEl.title = img.src;
@@ -1105,46 +1638,13 @@ function renderMetadata(img, meta) {
     });
   }
   scopeColumn.appendChild(imageSection);
-  previewContent.appendChild(scopeColumn);
-  syncPreviewHeightToSide(preview, scopeColumn);
-  const scopeCanvas = createdScopeCard?.querySelector(".imv-scope-canvas");
-  if (scopeCanvas) {
-    // When switching images while fullscreen is active, only propagate mode/scale.
-    // The scope card performs its own initial animated render; avoid forcing a second rerender.
-    applyFullscreenScopeMode(scopeCanvas, false, false);
-    scopeCanvas.title = "Click to open full screen";
-    scopeCanvas.style.cursor = "zoom-in";
-    scopeCanvas.addEventListener("click", () => toggleFullscreenScope(scopeCanvas));
-    scopeCanvas.addEventListener("imv-scope-rendered", (event) => {
-      syncFullscreenOverlay(preview.src, preview.alt, scopeCanvas);
-      const isAnimated = Boolean(event?.detail?.animate);
-      if (isAnimated) {
-        requestAnimationFrame(() => {
-          requestAnimationFrame(() => {
-            syncFullscreenOverlay(preview.src, preview.alt, scopeCanvas);
-          });
-        });
-        setTimeout(() => {
-          if (!scopeCanvas.isConnected) return;
-          syncFullscreenOverlay(preview.src, preview.alt, scopeCanvas);
-        }, 430);
-      }
-    });
-  }
-  syncFullscreenOverlay(preview.src, preview.alt, scopeCanvas);
-  attachDetailWheelSwitch([preview, createdScopeCard, scopeCanvas]);
-
-  previewCard.appendChild(previewContent);
-
-  const scrollMeta = document.createElement("div");
-  scrollMeta.className = "imv-meta-scroll";
 
   const stack = document.createElement("div");
   stack.className = "imv-section-stack";
 
   const captureExifCard = createCaptureExifCard(exif);
   if (captureExifCard) stack.appendChild(captureExifCard);
-  
+
   stack.appendChild(
     createKeyValueSection("Image Technical", {
       format: imageInfo.format,
@@ -1184,10 +1684,49 @@ function renderMetadata(img, meta) {
 
   const developSection = buildDevelopAdjustmentsSection(imageInfo);
   if (developSection) stack.appendChild(developSection);
-  
-  scrollMeta.appendChild(stack);
+
+  const analysisCard = createImageAnalysisCard();
+  stack.appendChild(analysisCard.card);
+  queueImageAnalysis(analysisCard.body, previewSrc);
+
+  const rawExifCard = createRawMetadataSection("Raw EXIF", exif);
+  if (rawExifCard) stack.appendChild(rawExifCard);
+
+  const rawXmpCard = createRawMetadataSection("Raw XMP", imageInfo.xmpFields);
+  if (rawXmpCard) stack.appendChild(rawXmpCard);
+
+  const rawIptcCard = createRawMetadataSection("Raw IPTC", imageInfo.iptcFields);
+  if (rawIptcCard) stack.appendChild(rawIptcCard);
+
+  scopeColumn.appendChild(stack);
+  previewContent.appendChild(scopeColumn);
+  const scopeCanvas = createdScopeCard?.querySelector(".imv-scope-canvas");
+  if (scopeCanvas) {
+    applyFullscreenScopeMode(scopeCanvas, false, false);
+    scopeCanvas.title = "Click to open full screen";
+    scopeCanvas.style.cursor = "zoom-in";
+    scopeCanvas.addEventListener("click", () => toggleFullscreenScope(scopeCanvas));
+    scopeCanvas.addEventListener("imv-scope-rendered", (event) => {
+      syncFullscreenOverlay(preview.src, preview.alt, scopeCanvas);
+      const isAnimated = Boolean(event?.detail?.animate);
+      if (isAnimated) {
+        requestAnimationFrame(() => {
+          requestAnimationFrame(() => {
+            syncFullscreenOverlay(preview.src, preview.alt, scopeCanvas);
+          });
+        });
+        setTimeout(() => {
+          if (!scopeCanvas.isConnected) return;
+          syncFullscreenOverlay(preview.src, preview.alt, scopeCanvas);
+        }, 430);
+      }
+    });
+  }
+  syncFullscreenOverlay(preview.src, preview.alt, scopeCanvas);
+  attachDetailWheelSwitch([preview, createdScopeCard, scopeCanvas]);
+
+  previewCard.appendChild(previewContent);
   layout.appendChild(previewCard);
-  layout.appendChild(scrollMeta);
   detailsEl.appendChild(layout);
 }
 
@@ -1748,6 +2287,30 @@ function openOverlay(initialSelectedSrc) {
         return;
       }
       closeOverlay();
+      return;
+    }
+
+    if (isTypingTarget(event.target)) return;
+
+    if (event.key === "1") {
+      if (requestScopeChange("histogram")) event.preventDefault();
+      return;
+    }
+
+    if (event.key === "2") {
+      if (requestScopeChange("waveform")) event.preventDefault();
+      return;
+    }
+
+    if (event.key === "3") {
+      if (requestScopeChange("vectorscope")) event.preventDefault();
+      return;
+    }
+
+    if (event.key === "Tab") {
+      if (cycleScope(event.shiftKey ? -1 : 1)) {
+        event.preventDefault();
+      }
     }
   };
   document.addEventListener("keydown", overlayKeyHandler, true);
@@ -1786,6 +2349,8 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     sendResponse({ ok: true });
   }
 });
+
+
 
 
 
