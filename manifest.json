@@ -1,0 +1,34 @@
+﻿{
+  "manifest_version": 3,
+  "name": "Image Metadata Viewer",
+  "version": "0.1.0",
+  "description": "View basic metadata and EXIF for images on a page.",
+  "permissions": ["contextMenus", "downloads"],
+  "host_permissions": ["<all_urls>"],
+  "action": {
+    "default_title": "Image Metadata Viewer"
+  },
+  "background": {
+    "service_worker": "service_worker.js",
+    "type": "module"
+  },
+  "content_scripts": [
+    {
+      "matches": ["<all_urls>"],
+      "css": ["content.css", "css/scopes.css"],
+      "js": ["modules/shared.js", "modules/scanner.js", "modules/scopes.js", "content.js"],
+      "run_at": "document_idle"
+    }
+  ],
+  "web_accessible_resources": [
+    {
+      "resources": ["icons/*.svg"],
+      "matches": ["<all_urls>"]
+    }
+  ],
+  "icons": {
+    "16": "icons/icon16.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  }
+}

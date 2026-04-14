@@ -1,0 +1,124 @@
+(function attachImageMetaShared(globalScope) {
+  function getFileName(urlText, baseHref) {
+    try {
+      const parsed = baseHref ? new URL(urlText, baseHref) : new URL(urlText);
+      const parts = parsed.pathname.split("/").filter(Boolean);
+      const last = parts[parts.length - 1] || "";
+      return decodeURIComponent(last) || "(image)";
+    } catch {
+      return "(image)";
+    }
+  }
+
+  function formatExifDate(value) {
+    if (!value) return "";
+    if (typeof value !== "string") return String(value);
+    return value.replace(/^(\d{4}):(\d{2}):(\d{2})/, "$1-$2-$3");
+  }
+
+  function toPositiveInt(value) {
+    const raw = Array.isArray(value) ? value[0] : value;
+    const num = Number(raw);
+    if (!Number.isFinite(num) || num <= 0) return 0;
+    return Math.round(num);
+  }
+
+  function toListMetadata(meta) {
+    const exif = meta?.exif || {};
+    const imageInfo = meta?.imageInfo || {};
+    const date =
+      formatExifDate(exif.DateTimeOriginal) ||
+      formatExifDate(exif.DateTimeDigitized) ||
+      formatExifDate(exif.DateTime) ||
+      formatExifDate(meta?.fetchInfo?.lastModified) ||
+      "";
+    const copyright = exif.Copyright || exif.Artist || "";
+    const width = toPositiveInt(imageInfo.width) || toPositiveInt(exif.ImageWidth) || toPositiveInt(exif.PixelXDimension);
+    const height = toPositiveInt(imageInfo.height) || toPositiveInt(exif.ImageLength) || toPositiveInt(exif.PixelYDimension);
+    const fileType = imageInfo.format || (meta?.fetchInfo?.contentType ? String(meta.fetchInfo.contentType).split(";")[0].trim() : "");
+    const fileSize = toPositiveInt(meta?.fetchInfo?.contentLength);
+
+    return { date, copyright, fileType, width, height, fileSize };
+  }
+
+  function formatValue(value) {
+    if (value == null || value === "") return "-";
+    if (Array.isArray(value)) return value.map((v) => formatValue(v)).join(", ");
+    if (typeof value === "object") return JSON.stringify(value);
+    return String(value);
+  }
+
+  function normalizeExifColorSpace(value) {
+    if (value == null || value === "") return "";
+    if (value === 1) return "sRGB";
+    if (value === 0xffff || value === 65535) return "Uncalibrated";
+    return String(value);
+  }
+
+  function normalizeExifCompression(value) {
+    if (value == null || value === "") return "";
+    const map = {
+      1: "Uncompressed",
+      6: "JPEG (old-style)",
+      7: "JPEG",
+      8: "Deflate",
+      32773: "PackBits"
+    };
+    return map[value] || String(value);
+  }
+
+  function createKeyValueSection(doc, title, entries, classPrefix) {
+    const prefix = classPrefix || "";
+    const card = doc.createElement("section");
+    card.className = `${prefix}section-card`;
+
+    const heading = doc.createElement("h3");
+    heading.className = `${prefix}section-title`;
+    heading.textContent = title;
+    card.appendChild(heading);
+
+    const keys = Object.keys(entries).filter((k) => entries[k] != null && entries[k] !== "");
+    if (!keys.length) {
+      const empty = doc.createElement("div");
+      empty.className = `${prefix}empty-note`;
+      empty.textContent = "No data available.";
+      card.appendChild(empty);
+      return card;
+    }
+
+    const list = doc.createElement("div");
+    list.className = `${prefix}kv-list`;
+
+    for (const key of keys) {
+      const row = doc.createElement("div");
+      row.className = `${prefix}kv-row`;
+      row.dataset.key = key;
+
+      const k = doc.createElement("div");
+      k.className = `${prefix}kv-key`;
+      k.textContent = key;
+
+      const v = doc.createElement("div");
+      v.className = `${prefix}kv-value`;
+      v.textContent = formatValue(entries[key]);
+
+      row.appendChild(k);
+      row.appendChild(v);
+      list.appendChild(row);
+    }
+
+    card.appendChild(list);
+    return card;
+  }
+
+  globalScope.ImageMetaShared = {
+    getFileName,
+    formatExifDate,
+    toPositiveInt,
+    toListMetadata,
+    formatValue,
+    normalizeExifColorSpace,
+    normalizeExifCompression,
+    createKeyValueSection
+  };
+})(globalThis);
