@@ -3,6 +3,8 @@ let listEl = null;
 let listItemsEl = null;
 let sortSelectEl = null;
 let filterBarEl = null;
+let searchInputEl = null;
+let searchModeSelectEl = null;
 let detailsEl = null;
 let panelEl = null;
 let lastScannedImages = [];
@@ -16,6 +18,8 @@ let listRenderToken = 0;
 let listHydrationToken = 0;
 let listColorHydrationToken = 0;
 let listSortKey = "fileName";
+let listSearchQuery = "";
+let listSearchMode = "metadata";
 const FILTER_TYPES = ["jpeg", "png", "svg", "webp", "gif", "avif", "heif", "jxl"];
 const FILE_NAME_COMPARE_OPTIONS = { sensitivity: "base" };
 const listTypeFilters = new Set(FILTER_TYPES);
@@ -941,11 +945,41 @@ function compareListItems(a, b) {
 function applyListSortAndFilter(items) {
   const selectedAvailableCount = Array.from(availableFilterTypes).filter((t) => listTypeFilters.has(t)).length;
   const filterActive = availableFilterTypes.size > 0 && selectedAvailableCount < availableFilterTypes.size;
+  const query = listSearchQuery.trim().toLowerCase();
   const filtered = items.filter((item) => {
-    if (!filterActive) return true;
-    const t = item.normalizedType;
-    if (!t) return false;
-    return listTypeFilters.has(t);
+    if (filterActive) {
+      const t = item.normalizedType;
+      if (!t || !listTypeFilters.has(t)) return false;
+    }
+
+    if (!query) return true;
+
+    const fileNameText = String(item.fileName || "").toLowerCase();
+    const srcText = String(item.img?.src || "").toLowerCase();
+
+    if (listSearchMode === "path") {
+      return `${fileNameText} ${srcText}`.includes(query);
+    }
+
+    if (listSearchMode === "metadata") {
+      const listMeta = item.listMeta || EMPTY_LIST_META;
+      const dimensions =
+        Number(listMeta.width) > 0 && Number(listMeta.height) > 0
+          ? `${listMeta.width}x${listMeta.height}`
+          : "";
+      const metadataText = [
+        listMeta.fileType,
+        listMeta.date,
+        listMeta.copyright,
+        dimensions
+      ]
+        .filter(Boolean)
+        .join(" ")
+        .toLowerCase();
+      return `${fileNameText} ${metadataText}`.includes(query);
+    }
+
+    return fileNameText.includes(query);
   });
   filtered.sort(compareListItems);
   return filtered;
@@ -1279,7 +1313,7 @@ function renderList(images, selectedSrc, hydrate = true) {
     visibleListImages = [];
     const empty = document.createElement("div");
     empty.className = "imv-empty-note";
-    empty.textContent = "No images match current filters.";
+    empty.textContent = listSearchQuery ? "No images match current filters and search." : "No images match current filters.";
     listItemsEl.appendChild(empty);
     return;
   }
@@ -1420,6 +1454,8 @@ function closeOverlay() {
       listItemsEl = null;
       sortSelectEl = null;
       filterBarEl = null;
+      searchInputEl = null;
+      searchModeSelectEl = null;
       filterButtons.clear();
       availableFilterTypes = new Set();
       visibleListImages = [];
@@ -1427,6 +1463,8 @@ function closeOverlay() {
       panelEl = null;
       listRenderToken += 1;
       listHydrationToken += 1;
+      listSearchQuery = "";
+      listSearchMode = "metadata";
       overlayClosing = false;
     }
   };
@@ -1538,6 +1576,66 @@ function openOverlay(initialSelectedSrc) {
   sortWrap.appendChild(sortLabel);
   sortWrap.appendChild(sortSelectEl);
 
+  const searchWrap = document.createElement("label");
+  searchWrap.className = "imv-list-search";
+
+  const searchRow = document.createElement("div");
+  searchRow.className = "imv-list-search-row";
+
+  searchInputEl = document.createElement("input");
+  searchInputEl.className = "imv-list-search-input";
+  searchInputEl.type = "search";
+  searchInputEl.autocomplete = "off";
+  searchInputEl.value = listSearchQuery;
+  searchInputEl.setAttribute("aria-label", "Search image list");
+  searchInputEl.addEventListener("input", () => {
+    listSearchQuery = String(searchInputEl.value || "").trim().toLowerCase();
+    renderList(lastScannedImages, selectedImageSrc);
+  });
+
+  searchModeSelectEl = document.createElement("select");
+  searchModeSelectEl.className = "imv-list-search-mode";
+  searchModeSelectEl.setAttribute("aria-label", "Search mode");
+  const metadataModeOption = document.createElement("option");
+  metadataModeOption.value = "metadata";
+  metadataModeOption.textContent = "All";
+  const filenameModeOption = document.createElement("option");
+  filenameModeOption.value = "filename";
+  filenameModeOption.textContent = "Filename";
+  const pathModeOption = document.createElement("option");
+  pathModeOption.value = "path";
+  pathModeOption.textContent = "Full Path";
+  searchModeSelectEl.appendChild(metadataModeOption);
+  searchModeSelectEl.appendChild(filenameModeOption);
+  searchModeSelectEl.appendChild(pathModeOption);
+  searchModeSelectEl.value = listSearchMode;
+
+  const updateSearchPlaceholder = () => {
+    if (!searchInputEl) return;
+    if (listSearchMode === "path") {
+      searchInputEl.placeholder = "Search full image URL...";
+      return;
+    }
+    if (listSearchMode === "metadata") {
+      searchInputEl.placeholder = "Search metadata + filename...";
+      return;
+    }
+    searchInputEl.placeholder = "Search filename...";
+  };
+
+  searchModeSelectEl.addEventListener("change", () => {
+    const mode = ["metadata", "filename", "path"].includes(searchModeSelectEl.value) ? searchModeSelectEl.value : "metadata";
+    listSearchMode = mode;
+    updateSearchPlaceholder();
+    renderList(lastScannedImages, selectedImageSrc);
+  });
+
+  updateSearchPlaceholder();
+
+  searchRow.appendChild(searchInputEl);
+  searchRow.appendChild(searchModeSelectEl);
+  searchWrap.appendChild(searchRow);
+
   filterBarEl = document.createElement("div");
   filterBarEl.className = "imv-list-filters";
   filterButtons.clear();
@@ -1580,6 +1678,7 @@ function openOverlay(initialSelectedSrc) {
   listItemsEl = document.createElement("div");
   listItemsEl.className = "imv-list-items";
   listControls.appendChild(sortWrap);
+  listControls.appendChild(searchWrap);
   listControls.appendChild(filterBarEl);
   listEl.appendChild(listControls);
   listEl.appendChild(listItemsEl);
@@ -1650,3 +1749,17 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     sendResponse({ ok: true });
   }
 });
+
+
+
+
+
+
+
+
+
+
+
+
+
+
