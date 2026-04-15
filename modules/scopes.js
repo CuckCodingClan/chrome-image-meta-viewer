@@ -514,6 +514,13 @@
       ctx.lineJoin = "round";
       ctx.lineCap = "butt";
       const clamp255 = (v) => Math.max(0, Math.min(255, Math.round(v)));
+      const getPixelLuma = (x, y) => {
+        const sx = clamp(x, 0, sampleW - 1);
+        const sy = clamp(y, 0, sampleH - 1);
+        const sidx = (sy * sampleW + sx) * 4;
+        return (0.2126 * pixelData[sidx] + 0.7152 * pixelData[sidx + 1] + 0.0722 * pixelData[sidx + 2]);
+      };
+      const lowPassMix = 0.5;
 
       for (let y = 0; y < sampleH; y += rowStep) {
         let hasPrev = false;
@@ -527,7 +534,19 @@
           const r = pixelData[idx];
           const g = pixelData[idx + 1];
           const b = pixelData[idx + 2];
-          const lum = Math.max(0, Math.min(255, (0.2126 * r + 0.7152 * g + 0.0722 * b)));
+          const baseLum = getPixelLuma(x, y);
+          const blurLum = (
+            getPixelLuma(x - (xStep * 2), y) +
+            getPixelLuma(x - xStep, y) +
+            getPixelLuma(x + xStep, y) +
+            getPixelLuma(x + (xStep * 2), y) +
+            getPixelLuma(x, y - (rowStep * 2)) +
+            getPixelLuma(x, y - rowStep) +
+            getPixelLuma(x, y + rowStep) +
+            getPixelLuma(x, y + (rowStep * 2)) +
+            baseLum
+          ) / 9;
+          const lum = Math.max(0, Math.min(255, baseLum * (1 - lowPassMix) + blurLum * lowPassMix));
           const px = plotLeft + (x / Math.max(sampleW - 1, 1)) * Math.max(1, plotWidth - 1);
           const py = ((255 - lum) / 255) * (height - 1);
           if (hasPrev) {

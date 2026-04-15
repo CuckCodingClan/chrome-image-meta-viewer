@@ -1,4 +1,4 @@
-﻿{
+{
   "manifest_version": 3,
   "name": "Image Metadata Viewer",
   "version": "0.1.0",
@@ -16,7 +16,7 @@
     {
       "matches": ["<all_urls>"],
       "css": ["content.css", "css/scopes.css"],
-      "js": ["modules/shared.js", "modules/scanner.js", "modules/scopes.js", "content.js"],
+      "js": ["modules/shared.js", "modules/scanner.js", "modules/scopes.js", "modules/preview-modes.js", "content.js"],
       "run_at": "document_idle"
     }
   ],
