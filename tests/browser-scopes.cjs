@@ -1,0 +1,62 @@
+// Verify actual unpacked MV3 scope animation for both click and wheel navigation.
+const {createRequire}=require('node:module');
+const {chromium}=createRequire(process.env.PLAYWRIGHT_PACKAGE || '/home/hermes/tools/pw/package.json')('playwright');
+const assert=require('node:assert/strict');
+const fs=require('node:fs');
+const os=require('node:os');
+const path=require('node:path');
+const http=require('node:http');
+(async()=>{
+ const root=process.env.EXTENSION_PATH || path.resolve(__dirname,'..');
+ const profile=fs.mkdtempSync(path.join(process.env.TMPDIR || os.tmpdir(),'imv-scopes-'));
+ const server=http.createServer((req,res)=>{
+  if(req.url.endsWith('.svg')){
+   const color=req.url.includes('blue')?'blue':req.url.includes('green')?'lime':'red';
+   res.setHeader('Content-Type','image/svg+xml');
+   res.end(`<svg xmlns="http://www.w3.org/2000/svg" width="320" height="180"><defs><linearGradient id="g"><stop stop-color="black"/><stop offset="1" stop-color="${color}"/></linearGradient></defs><rect width="320" height="180" fill="url(#g)"/></svg>`);
+  }else{res.setHeader('Content-Type','text/html');res.end('<img src="/red.svg"><img src="/blue.svg"><img src="/green.svg">')}
+ });
+ await new Promise(r=>server.listen(0,'127.0.0.1',r));
+ let context;
+ try{
+  context=await chromium.launchPersistentContext(profile,{headless:true,channel:'chromium',args:[`--disable-extensions-except=${root}`,`--load-extension=${root}`]});
+  const page=await context.newPage(),errors=[];
+  page.on('pageerror',e=>errors.push(e.message));
+  const worker=context.serviceWorkers()[0] || await context.waitForEvent('serviceworker');
+  await page.goto(`http://127.0.0.1:${server.address().port}/`);
+  await worker.evaluate(async()=>{const tab=(await chrome.tabs.query({})).find(t=>t.url?.startsWith('http://127.0.0.1:'));await chrome.tabs.sendMessage(tab.id,{type:'TOGGLE_IMAGE_META_OVERLAY'})});
+  await page.locator('.imv-scope-canvas').waitFor();
+  await page.waitForTimeout(800);
+  for(const mode of ['histogram','waveform','vectorscope']){
+   await page.locator(`.imv-scope-btn[data-scope="${mode}"]`).click();
+   await page.waitForTimeout(800);
+   for(const navigation of ['click','wheel']){
+    // Prime blue so the next target (red or green) always has different pixels.
+    await page.locator('.imv-item').filter({has:page.locator('[title$="/blue.svg"]')}).click();
+    await page.waitForTimeout(800);
+    await page.evaluate(()=>{
+     window.__scopeFrames=[];
+     const start=performance.now();
+     function sample(){
+      const c=document.querySelector('.imv-scope-canvas');
+      if(c){const data=c.getContext('2d').getImageData(0,0,c.width,c.height).data;
+       let hash=2166136261,alpha=0;for(let i=0;i<data.length;i+=16){hash=Math.imul(hash^data[i],16777619);hash=Math.imul(hash^data[i+1],16777619);hash=Math.imul(hash^data[i+2],16777619);alpha+=data[i+3]}
+       window.__scopeFrames.push({time:performance.now()-start,hash,alpha});
+      }
+      if(performance.now()-start<900)requestAnimationFrame(sample);
+     }sample();
+    });
+    if(navigation==='click')await page.locator('.imv-item').filter({has:page.locator('[title$="/red.svg"]')}).click();
+    else await page.locator('.imv-scope-canvas').dispatchEvent('wheel',{deltaY:120,bubbles:true,cancelable:true});
+    await page.waitForTimeout(1000);
+    const frames=await page.evaluate(()=>window.__scopeFrames);
+    assert.ok(frames.length>=8,`${mode}/${navigation}: insufficient rendered frames`);
+    assert.ok(frames.every(f=>f.alpha>0),`${mode}/${navigation}: blank scope frame`);
+    const unique=new Set(frames.map(f=>f.hash)).size;
+    assert.ok(unique>=4,`${mode}/${navigation}: expected interpolation, saw only ${unique} distinct frames`);
+    console.log(`PASS ${mode}/${navigation}: ${frames.length} frames, ${unique} distinct, none blank`);
+   }
+  }
+  assert.deepEqual(errors,[]);
+ }finally{if(context)await context.close();await new Promise(r=>server.close(r));fs.rmSync(profile,{recursive:true,force:true})}
+})().catch(e=>{console.error(e);process.exitCode=1});

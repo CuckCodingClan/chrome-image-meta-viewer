@@ -79,3 +79,15 @@ test('transient metadata failure is retried rather than cached permanently',asyn
  const meta=await run(`getListMetadataForImage('https://example.test/retry.png')`);
  assert.equal(calls,2);assert.equal(meta.width,90);
 });
+
+test('new canvas keeps previous scope pixels while the next preview decodes',()=>{
+ const run=setup();
+ const result=run(`(()=>{
+  const previous={width:640,height:240};let copied=null;
+  const next={getContext(){return {drawImage(source,x,y){copied={source,x,y}}}}};
+  carryCanvasFrame(previous,next);
+  return {width:next.width,height:next.height,copied:copied.source===previous};
+ })()`);
+ assert.equal(result.width,640);assert.equal(result.height,240);assert.equal(result.copied,true);
+ assert.doesNotThrow(()=>run(`carryCanvasFrame(null,{}); carryCanvasFrame({width:1,height:1},{getContext(){throw Error('unavailable')}})`));
+});

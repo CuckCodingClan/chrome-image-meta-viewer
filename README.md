@@ -137,10 +137,22 @@ scanner discovery against actual willhaben markup; it does not exercise the live
 1. Open `chrome://extensions` and enable **Developer mode**.
 2. Choose **Load unpacked** and select this project directory (the directory containing `manifest.json`).
 3. If already installed, click **Reload** on Image Metadata Viewer and reload the web page to replace old content scripts.
-4. Confirm the extension version is **0.1.1**, then click its toolbar button or use the image context menu.
+4. Confirm the extension version is **2026.11.2.1**, then click its toolbar button or use the image context menu.
 
 The canonical local branch is `master`. No build or package installation is required.
 
 Release verification: **37 regression tests passed**, unpacked-MV3 Chromium smoke passed,
 and the live willhaben scanner test passed. Large exports over the 16 MiB ZIP cap
 are intentionally rejected with an instruction to export fewer images.
+
+
+## CalVer and scope-transition release
+
+- Current version: **2026.11.2.1**.
+- Version format: `YYYY.M.D.revision` (local release date, no leading zeros for Chrome's numeric manifest components). Increment revision for another release on the same day; reset revision to 1 on a new date.
+- Preserve the previous preview and scope pixels while the next image decodes; do not dim the whole details panel while fetching.
+- Scope animation remains a histogram morph or waveform/vectorscope blend; HQ refinement must not interrupt the transition.
+- Scope browser regression: `node tests/browser-scopes.cjs` checks histogram, waveform and vectorscope through both row clicks and mouse-wheel navigation. It samples rendered canvas frames to reject blank frames and abrupt two-frame switches.
+- The browser regression reproduced a blank scope frame on the previous committed version (`e206486`) and passes with the fix.
+
+Current CalVer release verification: **44 unit/regression tests passed**, all six scope/browser navigation cases passed with intermediate frames and no blank frames, and the unpacked-MV3 smoke test passed.

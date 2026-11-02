@@ -1574,7 +1574,20 @@ function refreshFilterButtons(counts) {
   }
 }
 
+function carryCanvasFrame(previous, next) {
+  if (!previous || !next || !previous.width || !previous.height) return;
+  // Keep the visible frame while the next image decodes; its scope renderer
+  // will then morph/blend from this frame instead of exposing a blank canvas.
+  try {
+    next.width = previous.width;
+    next.height = previous.height;
+    next.getContext("2d")?.drawImage(previous, 0, 0);
+  } catch { /* A tainted/unavailable previous canvas must not block navigation. */ }
+}
+
 function renderMetadata(img, meta) {
+  const previousScopeCanvas = detailsEl.querySelector(".imv-scope-canvas");
+  const previousPreviewCanvas = detailsEl.querySelector(".imv-preview-canvas");
   detailsEl.innerHTML = "";
 
   const layout = document.createElement("div");
@@ -1601,6 +1614,7 @@ function renderMetadata(img, meta) {
   previewMedia.className = "imv-preview-media";
   const previewCanvas = document.createElement("canvas");
   previewCanvas.className = "imv-preview-canvas";
+  carryCanvasFrame(previousPreviewCanvas, previewCanvas);
   previewCanvas.title = "Click to open full screen";
   const applyPreviewMode = () => {
     const ok = previewModes?.renderToCanvas?.(preview, previewCanvas);
@@ -1734,6 +1748,7 @@ function renderMetadata(img, meta) {
   previewContent.appendChild(scopeColumn);
   const scopeCanvas = createdScopeCard?.querySelector(".imv-scope-canvas");
   if (scopeCanvas) {
+    carryCanvasFrame(previousScopeCanvas, scopeCanvas);
     applyFullscreenScopeMode(scopeCanvas, false, false);
     scopeCanvas.title = "Click to open full screen";
     scopeCanvas.style.cursor = "zoom-in";

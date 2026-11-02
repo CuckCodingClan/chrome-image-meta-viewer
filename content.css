@@ -204,7 +204,7 @@
 }
 .imv-list-items { display: block; padding: 0 10px 10px 10px; overflow: auto; flex: 1; min-height: 0; }
 .imv-details { overflow: hidden; padding: 12px; }
-.imv-details.imv-details-loading { opacity: 0.88; transition: opacity 120ms ease; }
+.imv-details.imv-details-loading { cursor: progress; }
 .imv-item { display: flex; gap: 8px; padding: 7px; border: 1px solid var(--imv-color-border); border-radius: 8px; margin-bottom: 8px; cursor: pointer; background: var(--imv-color-surface); }
 .imv-item-selected { border-color: var(--imv-color-primary); box-shadow: 0 0 0 2px var(--imv-color-primary-ring); }
 .imv-thumb { width: 64px; aspect-ratio: 1 / 1; object-fit: cover; border-radius: 6px; background: var(--imv-color-border-soft); flex-shrink: 0; }

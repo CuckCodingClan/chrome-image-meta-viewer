@@ -10,7 +10,7 @@
   const histogramAnimFrames = new WeakMap();
   const scopeBlendAnimFrames = new WeakMap();
   const SCOPE_TRANSITION_MS = 400;
-  const HQ_RERENDER_DELAY_MS = 180;
+  const HQ_RERENDER_DELAY_MS = SCOPE_TRANSITION_MS;
   const SAMPLE_PROFILES = {
     fast: { targetW: 1200, maxSamplePixels: 1200 * 800 },
     hq: { targetW: 2800, maxSamplePixels: 2800 * 1800 },
@@ -41,7 +41,7 @@
   function cancelScopeBlendAnimation(canvasEl) {
     const prev = scopeBlendAnimFrames.get(canvasEl);
     if (prev) {
-      cancelAnimationFrame(prev);
+      cancelAnimationFrame(prev.rafId);
       scopeBlendAnimFrames.delete(canvasEl);
     }
   }
@@ -62,7 +62,14 @@
     const to = toImage.data;
     const dst = out.data;
     const start = performance.now();
+    const state = { rafId: null };
+    scopeBlendAnimFrames.set(canvasEl, state);
     const tick = (now) => {
+      if (scopeBlendAnimFrames.get(canvasEl) !== state) return;
+      if (!canvasEl.isConnected || canvasEl.width !== toImage.width || canvasEl.height !== toImage.height) {
+        cancelScopeBlendAnimation(canvasEl);
+        return;
+      }
       const t = Math.min(1, (now - start) / durationMs);
       const k = easeInOutCubic(t);
       for (let i = 0; i < dst.length; i += 1) {
@@ -70,8 +77,7 @@
       }
       ctx.putImageData(out, 0, 0);
       if (t < 1) {
-        const rafId = requestAnimationFrame(tick);
-        scopeBlendAnimFrames.set(canvasEl, rafId);
+        state.rafId = requestAnimationFrame(tick);
       } else {
         scopeBlendAnimFrames.delete(canvasEl);
       }
@@ -79,8 +85,6 @@
 
     // Draw frame 0 immediately to avoid one-frame background flicker.
     tick(start);
-    const rafId = requestAnimationFrame(tick);
-    scopeBlendAnimFrames.set(canvasEl, rafId);
   }
 
   function sampleImagePixels(imageEl, quality = "hq") {
@@ -310,7 +314,7 @@
 
     const prevFrame = histogramAnimFrames.get(canvasEl);
     if (prevFrame) {
-      cancelAnimationFrame(prevFrame);
+      cancelAnimationFrame(prevFrame.rafId);
       histogramAnimFrames.delete(canvasEl);
     }
 
@@ -377,7 +381,14 @@
 
       const durationMs = SCOPE_TRANSITION_MS;
       const start = performance.now();
+      const state = { rafId: null };
+      histogramAnimFrames.set(canvasEl, state);
       const tick = (now) => {
+        if (histogramAnimFrames.get(canvasEl) !== state) return;
+        if (!canvasEl.isConnected || canvasEl.width !== width || canvasEl.height !== height) {
+          histogramAnimFrames.delete(canvasEl);
+          return;
+        }
         const t = Math.min(1, (now - start) / durationMs);
         const k = easeInOutCubic(t);
         const mixChannel = (next, prev) =>
@@ -391,23 +402,24 @@
           b: mixChannel(points.b, prevPoints.b),
           w: mixChannel(points.w, prevPoints.w)
         };
+        lastHistogramNorm = {};
+        for (const channel of ["r", "g", "b", "w"]) {
+          lastHistogramNorm[channel] = normBins[channel].map((v, i) =>
+            prevNorm[channel][i] + (v - prevNorm[channel][i]) * k);
+        }
         drawFrame(mixed);
         if (t < 1) {
-          const rafId = requestAnimationFrame(tick);
-          histogramAnimFrames.set(canvasEl, rafId);
+          state.rafId = requestAnimationFrame(tick);
         } else {
           histogramAnimFrames.delete(canvasEl);
         }
       };
       // Draw frame 0 immediately to avoid a blank/background frame during fast switching.
       tick(start);
-      const rafId = requestAnimationFrame(tick);
-      histogramAnimFrames.set(canvasEl, rafId);
     } else {
       drawFrame(points);
+      lastHistogramNorm = normBins;
     }
-
-    lastHistogramNorm = normBins;
   }
 
   function drawWaveformFromPixels(
@@ -460,7 +472,7 @@
       return;
     }
     const scopeBg = getScopeBackgroundColor();
-    if (!animate) cancelScopeBlendAnimation(canvasEl);
+    cancelScopeBlendAnimation(canvasEl);
     ctx.fillStyle = scopeBg;
     ctx.fillRect(0, 0, width, height);
     const major = [100, 75, 50, 25, 0];
@@ -636,7 +648,7 @@
       return;
     }
     const scopeBg = getScopeBackgroundColor();
-    if (!animate) cancelScopeBlendAnimation(canvasEl);
+    cancelScopeBlendAnimation(canvasEl);
 
     const density = new Float32Array(width * height);
     const cbOffsetSum = new Float32Array(width * height);
@@ -876,6 +888,10 @@
   }
 
   function renderScope(scopeType, sample, canvasEl, noteEl, animate = false) {
+    const previous = histogramAnimFrames.get(canvasEl);
+    if (previous) cancelAnimationFrame(previous.rafId);
+    histogramAnimFrames.delete(canvasEl);
+    cancelScopeBlendAnimation(canvasEl);
     if (scopeType === "vectorscope") {
       canvasEl.classList.add("imv-vectorscope-canvas");
       canvasEl.style.width = "auto";
@@ -964,6 +980,7 @@
 
     const renderCurrentScope = (animate = false) => {
       clearHqTimer();
+      if (!scopeCanvas.isConnected || !previewImage.isConnected) return;
       const isFullscreenScope = scopeCanvas?.dataset?.imvFullscreen === "1";
       const useFastFirstFrame = animate && sampleQuality === "none" && !isFullscreenScope;
       const targetQuality = useFastFirstFrame
@@ -978,14 +995,20 @@
       dispatchScopeRendered(animate);
 
       if (!useFastFirstFrame) return;
-      hqTimerId = setTimeout(() => {
+      const refine = () => {
         hqTimerId = 0;
         if (!scopeCanvas.isConnected || !previewImage.isConnected) return;
+        // Timers may run before the final RAF in a throttled tab.
+        if (histogramAnimFrames.has(scopeCanvas) || scopeBlendAnimFrames.has(scopeCanvas)) {
+          hqTimerId = setTimeout(refine, 16);
+          return;
+        }
         const hqSample = getSample("hq");
         if (hqSample.error) return;
         renderScope(activeScope, hqSample, scopeCanvas, scopeNote, false);
         dispatchScopeRendered(false);
-      }, HQ_RERENDER_DELAY_MS);
+      };
+      hqTimerId = setTimeout(refine, HQ_RERENDER_DELAY_MS);
     };
 
     const setGuideLabel = () => {
