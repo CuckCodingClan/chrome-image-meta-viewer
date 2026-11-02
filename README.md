@@ -137,7 +137,7 @@ scanner discovery against actual willhaben markup; it does not exercise the live
 1. Open `chrome://extensions` and enable **Developer mode**.
 2. Choose **Load unpacked** and select this project directory (the directory containing `manifest.json`).
 3. If already installed, click **Reload** on Image Metadata Viewer and reload the web page to replace old content scripts.
-4. Confirm the extension version is **2026.11.2.2**, then click its toolbar button or use the image context menu.
+4. Confirm the extension version is **2026.11.2.3**, then click its toolbar button or use the image context menu.
 
 The canonical local branch is `master`. No build or package installation is required.
 
@@ -148,7 +148,7 @@ are intentionally rejected with an instruction to export fewer images.
 
 ## CalVer and scope-transition release
 
-- Current version: **2026.11.2.2**.
+- Current version: **2026.11.2.3**.
 - Version format: `YYYY.M.D.revision` (local release date, no leading zeros for Chrome's numeric manifest components). Increment revision for another release on the same day; reset revision to 1 on a new date.
 - Preserve the previous preview and scope pixels while the next image decodes; do not dim the whole details panel while fetching.
 - Scope animation remains a histogram morph or waveform/vectorscope blend; HQ refinement must not interrupt the transition.
@@ -158,3 +158,21 @@ are intentionally rejected with an instruction to export fewer images.
 Current CalVer release verification: **44 unit/regression tests passed**, all six scope/browser navigation cases passed with intermediate frames and no blank frames, and the unpacked-MV3 smoke test passed.
 
 Canvas readback follow-up: scope and frame-carry contexts request `willReadFrequently: true` at first creation, avoiding the default-context initialization that previously bypassed this hint. Drawing-only fullscreen mirrors keep their normal context.
+
+
+### Waveform/vectorscope layout-transition follow-up
+
+The expanded real-Chromium regression reproduces an abrupt waveform switch in
+`68dbe72` when the next scope canvas has a different backing size (only two distinct
+frames), while histogram morphing remains smooth. Run `node tests/browser-scopes.cjs`
+for click, wheel, and backing-size-change cases for each scope. The frame probe now
+downsamples to 96×48 rather than reading full-size output every animation frame.
+
+The waveform/vectorscope follow-up now scales the previously visible frame to the
+new backing size and uses Canvas2D compositing instead of a JavaScript RGBA loop
+on every animation frame. Histogram spline morphing is unchanged. The expanded
+browser regression passed all **12** cases: click, wheel, resize, and fullscreen-wheel
+navigation for each of histogram, waveform and vectorscope, with intermediate
+frames and no blank frames.
+
+Waveform/vectorscope release verification: **48 regression tests passed**, all 12 browser scope cases passed, and the unpacked-MV3 smoke test passed. HQ trace refinement also blends instead of snapping after the navigation animation.

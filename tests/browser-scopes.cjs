@@ -32,24 +32,28 @@ const http=require('node:http');
   for(const mode of ['histogram','waveform','vectorscope']){
    await page.locator(`.imv-scope-btn[data-scope="${mode}"]`).click();
    await page.waitForTimeout(800);
-   for(const navigation of ['click','wheel']){
+   for(const navigation of ['click','wheel','resize','fullscreen']){
     // Prime blue so the next target (red or green) always has different pixels.
     await page.locator('.imv-item').filter({has:page.locator('[title$="/blue.svg"]')}).click();
     await page.waitForTimeout(800);
+    if(navigation==='fullscreen'){await page.locator('.imv-scope-canvas').click();await page.waitForTimeout(500);}
+    const resizeStyle=navigation==='resize' ? await page.addStyleTag({content:'#imv-overlay-root .imv-scope-canvas { width:600px !important; height:280px !important; max-width:none !important; }'}) : null;
     await page.evaluate(()=>{
      window.__scopeFrames=[];
+     const probe=document.createElement('canvas');probe.width=96;probe.height=48;
+     const probeCtx=probe.getContext('2d',{willReadFrequently:true});
      const start=performance.now();
      function sample(){
-      const c=document.querySelector('.imv-scope-canvas');
-      if(c){const data=c.getContext('2d').getImageData(0,0,c.width,c.height).data;
+      const c=document.querySelector('.imv-fullscreen-scope') || document.querySelector('.imv-scope-canvas');
+      if(c){probeCtx.clearRect(0,0,96,48);probeCtx.drawImage(c,0,0,96,48);const data=probeCtx.getImageData(0,0,96,48).data;
        let hash=2166136261,alpha=0;for(let i=0;i<data.length;i+=16){hash=Math.imul(hash^data[i],16777619);hash=Math.imul(hash^data[i+1],16777619);hash=Math.imul(hash^data[i+2],16777619);alpha+=data[i+3]}
-       window.__scopeFrames.push({time:performance.now()-start,hash,alpha});
+       window.__scopeFrames.push({time:performance.now()-start,hash,alpha,width:c.width,height:c.height});
       }
       if(performance.now()-start<900)requestAnimationFrame(sample);
      }sample();
     });
-    if(navigation==='click')await page.locator('.imv-item').filter({has:page.locator('[title$="/red.svg"]')}).click();
-    else await page.locator('.imv-scope-canvas').dispatchEvent('wheel',{deltaY:120,bubbles:true,cancelable:true});
+    if(navigation==='click'||navigation==='resize')await page.locator('.imv-item').filter({has:page.locator('[title$="/red.svg"]')}).click();
+    else await page.locator(navigation==='fullscreen'?'.imv-fullscreen-scope':'.imv-scope-canvas').dispatchEvent('wheel',{deltaY:120,bubbles:true,cancelable:true});
     await page.waitForTimeout(1000);
     const attributesAfterSwitch=await page.evaluate(()=>['.imv-scope-canvas','.imv-preview-canvas'].map(selector=>document.querySelector(selector).getContext('2d').getContextAttributes().willReadFrequently));
     assert.deepEqual(attributesAfterSwitch,[true,true],'Frame carry must preserve readback context hints');
@@ -58,7 +62,13 @@ const http=require('node:http');
     assert.ok(frames.every(f=>f.alpha>0),`${mode}/${navigation}: blank scope frame`);
     const unique=new Set(frames.map(f=>f.hash)).size;
     assert.ok(unique>=4,`${mode}/${navigation}: expected interpolation, saw only ${unique} distinct frames`);
+    if(navigation==='resize'){
+      const sizes=new Set(frames.map(f=>`${f.width}x${f.height}`));
+      assert.ok(sizes.size>1,`${mode}: resize fixture must change the backing canvas size`);
+    }
     console.log(`PASS ${mode}/${navigation}: ${frames.length} frames, ${unique} distinct, none blank`);
+    if(resizeStyle)await resizeStyle.evaluate(el=>el.remove());
+    if(navigation==='fullscreen')await page.locator('.imv-fullscreen-scope').click();
    }
   }
   assert.deepEqual(errors,[]);

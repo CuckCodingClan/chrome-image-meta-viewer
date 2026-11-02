@@ -46,36 +46,45 @@
     }
   }
 
-  function animateScopeImageBlend(canvasEl, ctx, fromImage, toImage, durationMs = SCOPE_TRANSITION_MS) {
-    if (!fromImage || !toImage) return;
-    if (
-      fromImage.width !== toImage.width ||
-      fromImage.height !== toImage.height ||
-      fromImage.data.length !== toImage.data.length
-    ) {
-      return;
-    }
+  // Snapshot before resizing: assigning canvas dimensions clears its visible bitmap.
+  function copyScopeFrame(source) {
+    if (!source || !source.width || !source.height) return null;
+    const frame = document.createElement("canvas");
+    frame.width = source.width;
+    frame.height = source.height;
+    const frameCtx = frame.getContext("2d");
+    if (!frameCtx) return null;
+    frameCtx.drawImage(source, 0, 0);
+    return frame;
+  }
 
+  function animateScopeImageBlend(canvasEl, ctx, fromFrame, toFrame, durationMs = SCOPE_TRANSITION_MS) {
+    if (!fromFrame || !toFrame) return;
     cancelScopeBlendAnimation(canvasEl);
-    const out = ctx.createImageData(toImage.width, toImage.height);
-    const from = fromImage.data;
-    const to = toImage.data;
-    const dst = out.data;
+    const width = toFrame.width;
+    const height = toFrame.height;
     const start = performance.now();
     const state = { rafId: null };
     scopeBlendAnimFrames.set(canvasEl, state);
     const tick = (now) => {
       if (scopeBlendAnimFrames.get(canvasEl) !== state) return;
-      if (!canvasEl.isConnected || canvasEl.width !== toImage.width || canvasEl.height !== toImage.height) {
+      if (!canvasEl.isConnected || canvasEl.width !== width || canvasEl.height !== height) {
         cancelScopeBlendAnimation(canvasEl);
         return;
       }
-      const t = Math.min(1, (now - start) / durationMs);
-      const k = easeInOutCubic(t);
-      for (let i = 0; i < dst.length; i += 1) {
-        dst[i] = Math.round(from[i] + (to[i] - from[i]) * k);
+      const t = Math.min(1, Math.max(0, (now - start) / durationMs));
+      // Both frames have an opaque scope background. Let Canvas2D composite them
+      // instead of interpolating every RGBA byte on the JS thread on every RAF.
+      ctx.save();
+      ctx.globalAlpha = 1;
+      ctx.globalCompositeOperation = "copy";
+      ctx.drawImage(t === 1 ? toFrame : fromFrame, 0, 0, width, height);
+      if (t > 0 && t < 1) {
+        ctx.globalCompositeOperation = "source-over";
+        ctx.globalAlpha = easeInOutCubic(t);
+        ctx.drawImage(toFrame, 0, 0, width, height);
       }
-      ctx.putImageData(out, 0, 0);
+      ctx.restore();
       if (t < 1) {
         state.rafId = requestAnimationFrame(tick);
       } else {
@@ -83,7 +92,7 @@
       }
     };
 
-    // Draw frame 0 immediately to avoid one-frame background flicker.
+    // Restore the visible source immediately, scaled if layout changed.
     tick(start);
   }
 
@@ -441,28 +450,9 @@
     const plotLeft = labelGutter;
     const plotRight = Math.max(plotLeft + 1, width - 1);
     const plotWidth = Math.max(1, plotRight - plotLeft);
-    const prevWidth = canvasEl.width;
-    const prevHeight = canvasEl.height;
-    let previousFrame = null;
-    if (animate && prevWidth === width && prevHeight === height) {
-      const prevCtx = canvasEl.getContext("2d", { willReadFrequently: true });
-      if (prevCtx) {
-        try {
-          previousFrame = prevCtx.getImageData(0, 0, width, height);
-        } catch {
-          previousFrame = null;
-        }
-      }
-    }
-    if (
-      animate &&
-      !previousFrame &&
-      lastWaveformFrame &&
-      lastWaveformFrame.width === width &&
-      lastWaveformFrame.height === height
-    ) {
-      previousFrame = lastWaveformFrame;
-    }
+    const previousFrame = animate
+      ? copyScopeFrame(canvasEl) || lastWaveformFrame
+      : null;
 
     canvasEl.width = width;
     canvasEl.height = height;
@@ -591,7 +581,7 @@
     };
 
     drawTraceFrame();
-    const nextFrame = ctx.getImageData(0, 0, width, height);
+    const nextFrame = copyScopeFrame(canvasEl);
     if (animate && previousFrame) {
       animateScopeImageBlend(canvasEl, ctx, previousFrame, nextFrame);
     }
@@ -618,28 +608,10 @@
     );
     const width = Math.round(baseSize * renderScale);
     const height = width;
-    const prevWidth = canvasEl.width;
-    const prevHeight = canvasEl.height;
-    let previousFrame = null;
-    if (animate && prevWidth === width && prevHeight === height) {
-      const prevCtx = canvasEl.getContext("2d", { willReadFrequently: true });
-      if (prevCtx) {
-        try {
-          previousFrame = prevCtx.getImageData(0, 0, width, height);
-        } catch {
-          previousFrame = null;
-        }
-      }
-    }
-    if (
-      animate &&
-      !previousFrame &&
-      lastVectorscopeFrame &&
-      lastVectorscopeFrame.width === width &&
-      lastVectorscopeFrame.height === height
-    ) {
-      previousFrame = lastVectorscopeFrame;
-    }
+    const previousFrame = animate
+      ? copyScopeFrame(canvasEl) || lastVectorscopeFrame
+      : null;
+
     canvasEl.width = width;
     canvasEl.height = height;
     const ctx = canvasEl.getContext("2d", { willReadFrequently: true });
@@ -882,7 +854,7 @@
       ctx.globalAlpha = 1;
     }
 
-    const nextFrame = ctx.getImageData(0, 0, width, height);
+    const nextFrame = copyScopeFrame(canvasEl);
     lastVectorscopeFrame = nextFrame;
     if (animate && previousFrame) animateScopeImageBlend(canvasEl, ctx, previousFrame, nextFrame);
   }
@@ -1005,8 +977,11 @@
         }
         const hqSample = getSample("hq");
         if (hqSample.error) return;
-        renderScope(activeScope, hqSample, scopeCanvas, scopeNote, false);
-        dispatchScopeRendered(false);
+        // Refinement changes trace density too; blend it rather than snapping
+        // to the HQ bitmap after the navigation transition has completed.
+        const animateRefinement = activeScope !== "histogram";
+        renderScope(activeScope, hqSample, scopeCanvas, scopeNote, animateRefinement);
+        dispatchScopeRendered(animateRefinement);
       };
       hqTimerId = setTimeout(refine, HQ_RERENDER_DELAY_MS);
     };
