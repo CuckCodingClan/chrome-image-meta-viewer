@@ -1581,7 +1581,7 @@ function carryCanvasFrame(previous, next) {
   try {
     next.width = previous.width;
     next.height = previous.height;
-    next.getContext("2d")?.drawImage(previous, 0, 0);
+    next.getContext("2d", { willReadFrequently: true })?.drawImage(previous, 0, 0);
   } catch { /* A tainted/unavailable previous canvas must not block navigation. */ }
 }
 

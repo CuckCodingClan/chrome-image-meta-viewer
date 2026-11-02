@@ -248,7 +248,7 @@
     const height = Math.max(90, Math.round((canvasEl.clientHeight || 90) * fullscreenScale));
     canvasEl.width = width;
     canvasEl.height = height;
-    const ctx = canvasEl.getContext("2d");
+    const ctx = canvasEl.getContext("2d", { willReadFrequently: true });
     if (!ctx) {
       if (noteEl) noteEl.textContent = "Histogram unavailable.";
       return;
@@ -445,7 +445,7 @@
     const prevHeight = canvasEl.height;
     let previousFrame = null;
     if (animate && prevWidth === width && prevHeight === height) {
-      const prevCtx = canvasEl.getContext("2d");
+      const prevCtx = canvasEl.getContext("2d", { willReadFrequently: true });
       if (prevCtx) {
         try {
           previousFrame = prevCtx.getImageData(0, 0, width, height);
@@ -466,7 +466,7 @@
 
     canvasEl.width = width;
     canvasEl.height = height;
-    const ctx = canvasEl.getContext("2d");
+    const ctx = canvasEl.getContext("2d", { willReadFrequently: true });
     if (!ctx) {
       if (noteEl) noteEl.textContent = "Waveform unavailable.";
       return;
@@ -622,7 +622,7 @@
     const prevHeight = canvasEl.height;
     let previousFrame = null;
     if (animate && prevWidth === width && prevHeight === height) {
-      const prevCtx = canvasEl.getContext("2d");
+      const prevCtx = canvasEl.getContext("2d", { willReadFrequently: true });
       if (prevCtx) {
         try {
           previousFrame = prevCtx.getImageData(0, 0, width, height);
@@ -642,7 +642,7 @@
     }
     canvasEl.width = width;
     canvasEl.height = height;
-    const ctx = canvasEl.getContext("2d");
+    const ctx = canvasEl.getContext("2d", { willReadFrequently: true });
     if (!ctx) {
       if (noteEl) noteEl.textContent = "Vectorscope unavailable.";
       return;

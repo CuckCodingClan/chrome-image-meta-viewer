@@ -27,6 +27,8 @@ const http=require('node:http');
   await worker.evaluate(async()=>{const tab=(await chrome.tabs.query({})).find(t=>t.url?.startsWith('http://127.0.0.1:'));await chrome.tabs.sendMessage(tab.id,{type:'TOGGLE_IMAGE_META_OVERLAY'})});
   await page.locator('.imv-scope-canvas').waitFor();
   await page.waitForTimeout(800);
+  const attributes=await page.evaluate(()=>['.imv-scope-canvas','.imv-preview-canvas'].map(selector=>document.querySelector(selector).getContext('2d').getContextAttributes().willReadFrequently));
+  assert.deepEqual(attributes,[true,true],'Readback contexts must opt in at first creation');
   for(const mode of ['histogram','waveform','vectorscope']){
    await page.locator(`.imv-scope-btn[data-scope="${mode}"]`).click();
    await page.waitForTimeout(800);
@@ -49,6 +51,8 @@ const http=require('node:http');
     if(navigation==='click')await page.locator('.imv-item').filter({has:page.locator('[title$="/red.svg"]')}).click();
     else await page.locator('.imv-scope-canvas').dispatchEvent('wheel',{deltaY:120,bubbles:true,cancelable:true});
     await page.waitForTimeout(1000);
+    const attributesAfterSwitch=await page.evaluate(()=>['.imv-scope-canvas','.imv-preview-canvas'].map(selector=>document.querySelector(selector).getContext('2d').getContextAttributes().willReadFrequently));
+    assert.deepEqual(attributesAfterSwitch,[true,true],'Frame carry must preserve readback context hints');
     const frames=await page.evaluate(()=>window.__scopeFrames);
     assert.ok(frames.length>=8,`${mode}/${navigation}: insufficient rendered frames`);
     assert.ok(frames.every(f=>f.alpha>0),`${mode}/${navigation}: blank scope frame`);
