@@ -63,6 +63,7 @@ export function parseWebpInfo(view) {
     if (chunkType === "VP8L" && chunkSize >= 5) {
       if (view.getUint8(dataOffset) === 0x2f) {
         const bits = view.getUint32(dataOffset + 1, true);
+        alpha = alpha || Boolean(bits & 0x10000000);
         width = width || ((bits & 0x3fff) + 1);
         height = height || (((bits >> 14) & 0x3fff) + 1);
       }

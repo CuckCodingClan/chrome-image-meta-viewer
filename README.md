@@ -1,0 +1,146 @@
+# Chrome Image Meta Viewer
+
+Chrome extension (MV3) that overlays image metadata (EXIF, source, dimensions) on web pages. Extracts images from page DOM including lazy-loaded and carousel images.
+
+## Project Context
+
+### Stack
+- Chrome extension (MV3)
+- Location: `/mnt/nas/chrome-extensions/chrome-image-meta-viewer`
+
+### Conventions
+- Prompts always in separate .md files for easy editing
+- One ROADMAP.md per project, always — no PLAN.md/TODO.md/second roadmaps
+
+---
+
+# Roadmap
+
+This is the project's **only roadmap**. Consolidates all work from the Hermes kanban `chrome-image-meta-viewer` board (migrated 2026-09-12).
+
+## Product
+
+Chrome extension (MV3) that overlays image metadata (EXIF, source, dimensions) on web pages. Extracts images from page DOM including lazy-loaded and carousel images.
+
+- Canonical project: `/mnt/nas/chrome-extensions/chrome-image-meta-viewer`
+- Vanilla JS, no build step
+- `content.js` / `content.css` — overlay, list hydration, preview and analysis UI
+- `service_worker.js` — metadata fetch/cache, context menus and ZIP export
+- `modules/shared.js` — common formatting and metadata projections
+- `modules/image-parsers/` and `modules/exif.js` — binary/image metadata parsers
+- `modules/preview-modes.js`, `modules/scopes.js`, `css/scopes.css` — image visualizations
+- `tests/` — Node regression tests and real-Chromium MV3 smoke test
+- `modules/scanner.js` — image discovery and lazy-load attribute detection
+
+## Completed work (from kanban, 2026-09-12)
+
+- [x] Project setup and initial implementation
+- [x] Codebase audit & optimization plan
+- [x] Fix image extraction reliability gaps
+- [x] Prioritized code optimizations
+- [x] Integration tests & validation
+- [x] Analyze target page DOM and image loading patterns
+- [x] Audit current image extraction and rendering code
+- [x] Implement fix to capture all product images
+- [x] Reconcile extraction reliability fixes with performance branch
+
+## Open items
+
+- [x] Carousel lazy-source discovery verified against a live willhaben listing.
+  - `data-flickity-lazyload`, `data-lazy`, and `data-background-src` remain supported.
+  - Fixed loaded thumbnails replacing unloaded full-size carousel candidates.
+  - Live listing `1673872360`: all **4/4** full-size images found before carousel navigation,
+    including the lazy-only image; all 4 loaded after navigation.
+  - Reproduce with `node tests/willhaben-live.cjs`; recorded evidence is in `tests/willhaben-live.json`.
+
+---
+
+# Features
+
+## Current Features
+
+- Scans the current page for images and opens a metadata overlay from the toolbar button.
+- Adds a right-click context menu action on images to open the overlay focused on the selected image.
+- Detects images from standard `<img>` elements, `srcset`, lazy-load attributes, CSS background images, `<picture>` sources, SVG `<image>` nodes, video posters, query-string image URLs, `noscript` content, shadow DOM, same-origin iframes, blob URLs, and data URLs.
+- Excludes this extension's own asset URLs from scan results so internal SVG icons do not appear in the image list.
+- Groups matching image variants in the list, shows the largest version by default, and offers a toggle to reveal smaller variants when needed.
+- Shows a browsable image list with thumbnails and per-image details.
+- Supports sorting by file name, file size, long edge, aspect ratio, average brightness, average saturation, average hue, date, and copyright.
+- Supports filtering the image list by JPEG, PNG, SVG, WEBP, GIF, AVIF, HEIF, JXL, BMP, TIFF, and ICO.
+- Supports searching by metadata, filename, or full image URL.
+- Loads image metadata on demand from the background service worker.
+- Displays core file information such as format, dimensions, file size, HTTP content type, last-modified date, and selected response headers when available.
+- Extracts EXIF metadata, including common capture fields like date, camera make/model, lens, aperture, shutter speed, focal length, ISO, white balance, copyright, artist, software, orientation, and GPS coordinates when present.
+- Extracts embedded XMP and IPTC fields where supported, including title, description, creator, rights, and keywords.
+- Shows Lightroom-style develop adjustments when they are present in embedded XMP metadata.
+- Adds extra metadata views for raw EXIF/XMP/IPTC dumps plus image-analysis summaries such as dominant colors, transparency, average color statistics, numeric tone/channel analysis, and structure/balance summaries.
+- Parses format-specific details for supported image types, including JPEG, PNG, GIF, WEBP, SVG, AVIF, HEIF, JXL, BMP, TIFF, and ICO.
+- Computes average brightness, saturation, and hue from image pixels for list sorting.
+- Opens a larger preview view for the selected image, supports fullscreen viewing, and includes preview modes for normal view, false color, focus peaking, and alpha-channel display.
+- Includes image analysis scopes with histogram, waveform, and vectorscope views.
+- Supports switching between images from the details view using the mouse wheel.
+- Exports the current visible or filtered scan result as a ZIP archive with the image files plus JSON/CSV metadata summaries via the list-panel download button.
+- Works on all URLs covered by the extension permissions.
+
+## Planned Features
+
+Possible future items to track here:
+
+1. User-configurable metadata fields and list columns.
+2. Additional scan controls, such as domain rules, duplicate grouping, source-type toggles, visible-only scans, and minimum-size filters.
+3. Saved preferences for sort, filter, search, and panel layout.
+4. Better handling for inaccessible cross-origin resources where browser permissions allow it.
+5. More export options, such as extra summary formats and richer scan-source data in exports.
+6. Further duplicate detection and grouping, including trickier near-duplicate variants with noisy query strings.
+7. Richer search, such as format aliases, dimension-aware matching, and fielded search for camera/lens/ISO-style queries.
+8. Further metadata views, such as deeper scope statistics and additional analysis summaries beyond the current tone/channel and structure readouts.
+9. Better list workflows, such as multi-select, favorites, bulk actions, and quick-copy actions beyond the current grouped-variant controls.
+10. Additional parser depth for supported formats, including richer TIFF details and cursor-specific handling.
+11. More keyboard shortcuts and navigation controls for common power-user actions.
+12. OCR support for extracting text from images, with room for future search and export integration.
+
+
+## Reliability refactor and verification
+
+Implemented in version **0.1.1** on `master`:
+- Invalidate stale detail/list work when closing or rescanning; coordinate metadata/color hydration.
+- Group variants by resource URL rather than basename, preserving unrelated images.
+- Lazy/async thumbnails; shared, time-limited analysis image loading; alpha-weighted averages.
+- Scanner base-URI/srcset fixes, nested-root coverage, URL validation and traversal deduplication.
+- One GET instead of HEAD + GET; 30-second fetch timeout and 64 MiB per-resource cap.
+- Bounded EXIF/container parsing, AVIF channel-depth offsets, lossless WebP alpha hint.
+- Spreadsheet-formula escaping in CSV and UTF-8 ZIP filenames.
+
+Run regression tests (Node 22 or newer):
+```sh
+node --test tests/*.test.cjs tests/*.test.mjs
+```
+Run the unpacked MV3 extension smoke test in Chromium:
+```sh
+node tests/browser-smoke.cjs
+```
+The smoke test uses Playwright from `/home/hermes/tools/pw/package.json` by default;
+set `PLAYWRIGHT_PACKAGE` to another absolute Playwright package.json path if needed.
+It starts a local fixture server and verifies lazy-carousel discovery, independent
+same-name resources, metadata rendering and close/reopen without page errors.
+The separate opt-in live test (`node tests/willhaben-live.cjs [listing URL]`) verifies
+scanner discovery against actual willhaben markup; it does not exercise the live overlay.
+
+### Remaining reliability work
+- [x] Cap total ZIP size at 16 MiB including summaries/headers, with a separate 1 MiB metadata working limit; abort clearly on overflow. The documented 192 MiB working-memory budget is an estimate, not a browser heap guarantee.
+- [x] Bound metadata hydration to four requests and color analysis to two tasks; use 512-entry LRU caches and cancel queued work on close.
+- [x] Verify the actual willhaben carousel against live site markup: 4/4 full-size images found before navigation.
+
+
+## Testing the extension manually
+
+1. Open `chrome://extensions` and enable **Developer mode**.
+2. Choose **Load unpacked** and select this project directory (the directory containing `manifest.json`).
+3. If already installed, click **Reload** on Image Metadata Viewer and reload the web page to replace old content scripts.
+4. Confirm the extension version is **0.1.1**, then click its toolbar button or use the image context menu.
+
+The canonical local branch is `master`. No build or package installation is required.
+
+Release verification: **37 regression tests passed**, unpacked-MV3 Chromium smoke passed,
+and the live willhaben scanner test passed. Large exports over the 16 MiB ZIP cap
+are intentionally rejected with an instruction to export fewer images.

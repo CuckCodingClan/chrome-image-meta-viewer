@@ -11,7 +11,10 @@
     "data-full-src",
     "data-fullsize",
     "data-hires",
-    "data-zoom-image"
+    "data-zoom-image",
+    "data-flickity-lazyload",
+    "data-lazy",
+    "data-background-src"
   ];
   const SRCSET_ATTRS = ["srcset", "data-srcset", "data-lazy-srcset", "data-original-set"];
   const BG_ATTRS = ["data-bg", "data-background", "data-background-image", "data-lazy-bg"];
@@ -20,7 +23,7 @@
   const EXTENSION_ORIGIN = (() => {
     try {
       if (global.chrome?.runtime?.id && global.chrome?.runtime?.getURL) {
-        return new URL(global.chrome.runtime.getURL("")).origin;
+        return global.chrome.runtime.getURL("").replace(/\/$/, "");
       }
     } catch {
       // Ignore extension API access issues and fall back to no filtering.
@@ -47,6 +50,7 @@
   function getNormalizedImageGroupKey(urlText, baseHref) {
     try {
       const parsed = new URL(urlText, baseHref);
+      if (!/^https?:$/.test(parsed.protocol)) return parsed.href;
       parsed.hash = "";
       parsed.pathname = normalizeImageVariantPath(parsed.pathname);
       const keepParams = new URLSearchParams();
@@ -108,7 +112,17 @@
   function choosePreferredImageCandidate(existing, next, baseHref) {
     const existingScore = getImageCandidateScore(existing.src, existing.width, existing.height, existing.sourceKind, baseHref);
     const nextScore = getImageCandidateScore(next.src, next.width, next.height, next.sourceKind, baseHref);
-    if (nextScore > existingScore) {
+    const isThumbnail = (src) => {
+      try {
+        return /[_-](thumb|thumbnail)(?=\.[a-z0-9]+$)/i.test(new URL(src, baseHref).pathname);
+      } catch { return false; }
+    };
+    const existingThumbnail = isThumbnail(existing.src);
+    const nextThumbnail = isThumbnail(next.src);
+    // A loaded thumbnail's natural dimensions must not beat a lazy full-size
+    // candidate whose dimensions are not known yet (e.g. Flickity carousels).
+    if ((existingThumbnail && !nextThumbnail) ||
+        (existingThumbnail === nextThumbnail && nextScore > existingScore)) {
       return {
         ...next,
         alt: next.alt || existing.alt || "",
@@ -173,12 +187,31 @@
     if (!srcset) return "";
     let bestUrl = "";
     let bestScore = -1;
-    const parts = String(srcset).split(",");
+    // URLs may contain commas (notably data URLs and CDN transforms).
+    // A candidate URL ends at whitespace; trailing commas delimit bare URLs.
+    const parts = [];
+    const input = String(srcset);
+    let position = 0;
+    while (position < input.length) {
+      while (position < input.length && /[\s,]/.test(input[position])) position++;
+      const start = position;
+      while (position < input.length && !/\s/.test(input[position])) position++;
+      const url = input.slice(start, position);
+      if (!url) break;
+      if (url.endsWith(",")) {
+        parts.push(url.replace(/,+$/, ""));
+        continue;
+      }
+      const descriptorStart = position;
+      while (position < input.length && input[position] !== ",") position++;
+      parts.push(url + input.slice(descriptorStart, position));
+      if (position < input.length) position++;
+    }
     for (const part of parts) {
       const token = part.trim();
       if (!token) continue;
       const pieces = token.split(/\s+/);
-      const candidateUrl = pieces[0] || "";
+      const candidateUrl = (pieces[0] || "").replace(/,+$/, "");
       const descriptor = (pieces[1] || "").toLowerCase();
       if (!candidateUrl) continue;
       let score = 1;
@@ -198,10 +231,10 @@
   }
 
   function collectImgCandidates(imgEl) {
-    const out = [];
+    const out = new Set();
     const add = (v) => {
       const s = String(v || "").trim();
-      if (s) out.push(s);
+      if (s) out.add(s);
     };
 
     add(imgEl.currentSrc);
@@ -247,10 +280,14 @@
       const html = node.textContent || "";
       if (!html || !html.includes("<")) continue;
       try {
-        const parsed = new DOMParser().parseFromString(html, "text/html");
+        const parsed = new global.DOMParser().parseFromString(html, "text/html");
         const imgs = parsed.querySelectorAll("img");
         for (const img of imgs) {
-          for (const candidate of collectImgCandidates(img)) add(candidate);
+          // Detached parsed documents have about:blank as their base URL.
+          add(getAttr(img, "src"));
+          for (const candidate of collectImgCandidates(img)) {
+            if (!candidate.startsWith("about:")) add(candidate);
+          }
         }
         const svgs = parsed.querySelectorAll("image");
         for (const svgImage of svgs) {
@@ -265,15 +302,23 @@
 
   function collectImages(doc, baseHref) {
     const targetDoc = doc || document;
-    const href = baseHref || targetDoc.location?.href || global.location?.href || "";
+    const href = baseHref || targetDoc.baseURI || targetDoc.location?.href || global.location?.href || "";
     const isImageDocument = String(targetDoc.contentType || "").toLowerCase().startsWith("image/");
     const results = [];
-    const seen = new Set();
     const groupedIndex = new Map();
+    const visitedRoots = new WeakSet();
 
-    const addImage = (src, alt = "", width = 0, height = 0, sourceKind = "img") => {
+    const addImage = (src, alt = "", width = 0, height = 0, sourceKind = "img", sourceBase = href) => {
       if (!src) return;
-      const absoluteSrc = safeAbsoluteUrl(src, href);
+      let absoluteSrc;
+      try {
+        const parsed = new URL(src, sourceBase);
+        if (!/^(https?:|blob:|data:|file:|ftp:)$/.test(parsed.protocol)) return;
+        if (parsed.protocol === "data:" && !/^data:image\//i.test(parsed.href)) return;
+        absoluteSrc = parsed.href;
+      } catch {
+        return;
+      }
       if (!absoluteSrc) return;
       if (EXTENSION_ORIGIN && absoluteSrc.startsWith(`${EXTENSION_ORIGIN}/`)) return;
       if (
@@ -294,10 +339,9 @@
       ) {
         return;
       }
-      const requiresImageLikeUrl = sourceKind === "css" || sourceKind === "css-lazy" || sourceKind === "link-query";
+      const requiresImageLikeUrl = sourceKind === "link-query";
       if (requiresImageLikeUrl && !isLikelyImageUrl(absoluteSrc)) return;
-      if (seen.has(absoluteSrc)) return;
-      seen.add(absoluteSrc);
+
 
       const candidate = {
         src: absoluteSrc,
@@ -317,15 +361,18 @@
       results.push(candidate);
     };
 
-    const walkRoot = (root) => {
-      if (!root || !root.querySelectorAll) return;
+    const walkRoot = (root, rootBase = href) => {
+      if (!root || !root.querySelectorAll || visitedRoots.has(root)) return;
+      visitedRoots.add(root);
+      const addImageInRoot = (src, alt = "", width = 0, height = 0, kind = "img") =>
+        addImage(src, alt, width, height, kind, rootBase);
       const elements = root.querySelectorAll("*");
       for (const el of elements) {
         const tag = String(el.tagName || "").toLowerCase();
         if (tag === "img") {
           const candidates = collectImgCandidates(el);
           for (const candidate of candidates) {
-            addImage(
+            addImageInRoot(
               candidate,
               el.alt || "",
               el.naturalWidth || el.clientWidth,
@@ -337,60 +384,65 @@
 
         if (el.namespaceURI === "http://www.w3.org/2000/svg" && tag === "image") {
           const hrefAttr = el.getAttribute("href") || el.getAttribute("xlink:href");
-          addImage(hrefAttr, "", el.clientWidth, el.clientHeight, "svg");
+          addImageInRoot(hrefAttr, "", el.clientWidth, el.clientHeight, "svg");
         }
 
         if (tag === "video") {
-          addImage(el.getAttribute("poster"), "", el.videoWidth || el.clientWidth, el.videoHeight || el.clientHeight, "poster");
+          addImageInRoot(el.getAttribute("poster"), "", el.videoWidth || el.clientWidth, el.videoHeight || el.clientHeight, "poster");
         }
 
         if (tag === "a") {
           const hrefAttr = getAttr(el, "href");
-          for (const queryUrl of extractQueryImageUrls(hrefAttr, href)) {
-            addImage(queryUrl, "", el.clientWidth, el.clientHeight, "link-query");
+          for (const queryUrl of extractQueryImageUrls(hrefAttr, rootBase)) {
+            addImageInRoot(queryUrl, "", el.clientWidth, el.clientHeight, "link-query");
           }
         }
 
         for (const attr of BG_ATTRS) {
-          for (const url of extractCssImageUrls(el.getAttribute(attr))) {
-            addImage(url, "", el.clientWidth, el.clientHeight, "css-lazy");
+          const raw = getAttr(el, attr);
+          for (const url of extractCssImageUrls(raw)) {
+            addImageInRoot(url, "", el.clientWidth, el.clientHeight, "css-lazy");
           }
-          const raw = String(el.getAttribute(attr) || "").trim();
-          if (raw && !raw.includes("url(")) {
-            addImage(raw, "", el.clientWidth, el.clientHeight, "css-lazy");
+          if (raw && !/url\(/i.test(raw)) {
+            addImageInRoot(raw, "", el.clientWidth, el.clientHeight, "css-lazy");
           }
         }
 
         const view = el.ownerDocument?.defaultView || global;
-        const computed = view.getComputedStyle ? view.getComputedStyle(el) : null;
+        let computed = null;
+        try {
+          computed = view.getComputedStyle ? view.getComputedStyle(el) : null;
+        } catch {
+          // A detached or inaccessible element must not abort the scan.
+        }
         if (computed) {
           for (const url of extractCssImageUrls(computed.backgroundImage)) {
-            addImage(url, "", el.clientWidth, el.clientHeight, "css");
+            addImageInRoot(url, "", el.clientWidth, el.clientHeight, "css");
           }
         }
 
         if (el.shadowRoot) {
-          walkRoot(el.shadowRoot);
+          walkRoot(el.shadowRoot, rootBase);
         }
 
         if (tag === "iframe") {
           try {
             const childDoc = el.contentDocument;
             if (childDoc?.documentElement) {
-              walkRoot(childDoc.documentElement);
+              walkRoot(childDoc.documentElement, childDoc.baseURI || childDoc.location?.href || rootBase);
             }
           } catch {
             // Cross-origin iframes are not accessible from content scripts.
           }
         }
       }
+      for (const url of collectNoscriptImageUrls(root, rootBase)) {
+        addImageInRoot(url, "", 0, 0, "noscript");
+      }
     };
 
     if (targetDoc.documentElement) {
       walkRoot(targetDoc.documentElement);
-      for (const url of collectNoscriptImageUrls(targetDoc.documentElement, href)) {
-        addImage(url, "", 0, 0, "noscript");
-      }
     }
     if (isImageDocument) {
       addImage(href, "", targetDoc.documentElement?.clientWidth || 0, targetDoc.documentElement?.clientHeight || 0, "document");
@@ -403,4 +455,3 @@
     collectImages
   };
 })(globalThis);
-

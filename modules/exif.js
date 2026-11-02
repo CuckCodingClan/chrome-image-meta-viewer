@@ -109,7 +109,8 @@ function readRational(view, offset, signed, littleEndian) {
 
 function readValue(view, tiffStart, entryOffset, type, count, valueOffsetRaw, littleEndian) {
   const valueSize = TYPE_SIZES[type];
-  if (!valueSize) return null;
+  // Bound expansion of attacker-controlled counts (notably MakerNote blobs).
+  if (!valueSize || count > 65536) return null;
 
   const totalSize = valueSize * count;
   // TIFF stores small values (<= 4 bytes) directly in the entry's value field.
@@ -183,17 +184,25 @@ function findExifSegment(view) {
   while (offset + 4 <= view.byteLength) {
     if (view.getUint8(offset) !== 0xff) break;
 
-    const marker = view.getUint8(offset + 1);
+    let marker = view.getUint8(offset + 1);
+    while (marker === 0xff && offset + 2 < view.byteLength) {
+      offset += 1;
+      marker = view.getUint8(offset + 1);
+    }
     if (marker === 0xda || marker === 0xd9) break; // SOS / EOI
-
+    if (marker === 0xd8 || marker === 0x01 || (marker >= 0xd0 && marker <= 0xd7)) {
+      offset += 2;
+      continue;
+    }
+    if (offset + 4 > view.byteLength) break;
     const segmentLength = view.getUint16(offset + 2, false);
-    if (segmentLength < 2) break;
+    if (segmentLength < 2 || offset + 2 + segmentLength > view.byteLength) break;
 
-    if (marker === 0xe1 && offset + 4 + segmentLength - 2 <= view.byteLength) {
-      const exifHeader = readAscii(view, offset + 4, 6);
-      if (exifHeader === "Exif") {
-        return offset + 10; // TIFF header starts after "Exif\0\0"
-      }
+    if (marker === 0xe1 && segmentLength >= 16 &&
+        readAscii(view, offset + 4, 4) === "Exif" &&
+        view.getUint16(offset + 8, false) === 0) {
+      // Restrict all TIFF offsets to this APP1 payload, not subsequent JPEG data.
+      return new DataView(view.buffer, view.byteOffset + offset + 10, segmentLength - 8);
     }
 
     offset += 2 + segmentLength;
@@ -203,11 +212,13 @@ function findExifSegment(view) {
 }
 
 export function extractExif(arrayBuffer) {
-  const view = new DataView(arrayBuffer);
-  const tiffStart = findTiffHeaderStart(view) ?? findExifSegment(view);
-
-  if (tiffStart == null) return {};
-  if (tiffStart + 8 > view.byteLength) return {};
+  let view = new DataView(arrayBuffer);
+  if (findTiffHeaderStart(view) == null) {
+    view = findExifSegment(view);
+    if (!view) return {};
+  }
+  const tiffStart = 0;
+  if (view.byteLength < 8) return {};
 
   const byteOrder = readAscii(view, tiffStart, 2);
   const littleEndian = byteOrder === "II";

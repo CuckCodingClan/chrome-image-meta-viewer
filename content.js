@@ -43,11 +43,16 @@ const filterButtons = new Map();
 let availableFilterTypes = new Set();
 let showImageVariants = false;
 let visibleListImages = [];
-const imageMetaCache = new Map();
+const imageMetaCache = globalThis.ImageMetaShared.createBoundedCache(512);
 const imageMetaInflight = new Map();
-const imageColorStatsCache = new Map();
+const imageColorStatsCache = globalThis.ImageMetaShared.createBoundedCache(512);
 const imageColorStatsInflight = new Map();
 const shared = globalThis.ImageMetaShared;
+const metadataQueue = shared.createTaskQueue(4);
+const colorAnalysisQueue = shared.createTaskQueue(2);
+function requestImageMetadata(message, priority = false) {
+  return metadataQueue.run(() => chrome.runtime.sendMessage(message), priority);
+}
 const scopes = globalThis.ImageMetaScopes;
 const EMPTY_LIST_META = { date: "", copyright: "", fileType: "", width: 0, height: 0, fileSize: 0 };
 const EMPTY_COLOR_STATS = { brightness: -1, saturation: -1, hue: -1 };
@@ -114,9 +119,11 @@ async function getListMetadataForImage(srcUrl) {
   if (imageMetaCache.has(key)) return imageMetaCache.get(key);
   if (imageMetaInflight.has(key)) return imageMetaInflight.get(key);
 
-  const promise = chrome.runtime
-    .sendMessage({ type: "GET_IMAGE_METADATA", url: srcUrl })
+  const promise = requestImageMetadata({ type: "GET_IMAGE_METADATA", url: srcUrl })
     .then((meta) => {
+      if (meta?.error || meta?.fetchInfo?.error || meta?.fetchInfo?.ok === false) {
+        throw new Error(meta?.error || meta?.fetchInfo?.error || "Image fetch failed");
+      }
       const listMeta = toListMetadata(meta || {});
       imageMetaCache.set(key, listMeta);
       imageMetaInflight.delete(key);
@@ -124,7 +131,7 @@ async function getListMetadataForImage(srcUrl) {
     })
     .catch(() => {
       const empty = { ...EMPTY_LIST_META };
-      imageMetaCache.set(key, empty);
+      // Do not cache transient failures or cancellation as permanent metadata.
       imageMetaInflight.delete(key);
       return empty;
     });
@@ -164,17 +171,30 @@ function rgbToHsv(r, g, b) {
   return { h, s, v: max };
 }
 
-async function computeColorStatsFromSource(sourceUrl) {
-  try {
+// Bound image decoding waits so an unresponsive resource cannot stall hydration.
+function loadAnalysisImage(sourceUrl) {
+  return new Promise((resolve, reject) => {
     const img = new Image();
     img.decoding = "async";
     img.referrerPolicy = "no-referrer";
     if (!String(sourceUrl || "").startsWith("data:")) img.crossOrigin = "anonymous";
-    await new Promise((resolve, reject) => {
-      img.onload = () => resolve();
-      img.onerror = () => reject(new Error("image load failed"));
-      img.src = sourceUrl;
-    });
+    const finish = (error) => {
+      clearTimeout(timer);
+      img.onload = null;
+      img.onerror = null;
+      if (error) { img.removeAttribute("src"); reject(error); }
+      else resolve(img);
+    };
+    const timer = setTimeout(() => finish(new Error("image load timed out")), 15000);
+    img.onload = () => finish();
+    img.onerror = () => finish(new Error("image load failed"));
+    img.src = sourceUrl;
+  });
+}
+
+async function computeColorStatsFromSource(sourceUrl) {
+  try {
+    const img = await loadAnalysisImage(sourceUrl);
     if (!img.naturalWidth || !img.naturalHeight) return { ...EMPTY_COLOR_STATS };
     const maxEdge = 96;
     const scale = Math.min(1, maxEdge / Math.max(img.naturalWidth, img.naturalHeight));
@@ -232,9 +252,8 @@ async function getColorStatsForImage(srcUrl) {
   if (imageColorStatsCache.has(key)) return imageColorStatsCache.get(key);
   if (imageColorStatsInflight.has(key)) return imageColorStatsInflight.get(key);
 
-  const promise = chrome.runtime
-    .sendMessage({ type: "GET_IMAGE_METADATA", url: srcUrl, includeDataUrl: true })
-    .then((meta) => computeColorStatsFromSource(meta?.imageDataUrl || srcUrl))
+  const promise = colorAnalysisQueue.run(() => requestImageMetadata({ type: "GET_IMAGE_METADATA", url: srcUrl, includeDataUrl: true })
+    .then((meta) => computeColorStatsFromSource(meta?.imageDataUrl || srcUrl)))
     .then((stats) => {
       imageColorStatsCache.set(key, stats || { ...EMPTY_COLOR_STATS });
       imageColorStatsInflight.delete(key);
@@ -242,7 +261,7 @@ async function getColorStatsForImage(srcUrl) {
     })
     .catch(() => {
       const empty = { ...EMPTY_COLOR_STATS };
-      imageColorStatsCache.set(key, empty);
+      // A retry after reopening should be allowed.
       imageColorStatsInflight.delete(key);
       return empty;
     });
@@ -773,6 +792,7 @@ function analyzePixelSourceData(data, width = 0, height = 0) {
   const sampleHeight = Math.max(0, Number(height) || 0);
   const lumaMap = sampleWidth > 0 && sampleHeight > 0 ? new Float32Array(sampleWidth * sampleHeight) : null;
   let visiblePixels = 0;
+  let alphaWeightSum = 0;
   let transparentPixels = 0;
   let translucentPixels = 0;
   let opaquePixels = 0;
@@ -813,6 +833,7 @@ function analyzePixelSourceData(data, width = 0, height = 0) {
     const g = data[i + 1];
     const b = data[i + 2];
     const alphaWeight = a / 255;
+    alphaWeightSum += alphaWeight;
     const lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
     const hsv = rgbToHsv(r, g, b);
     const pixelIndex = i / 4;
@@ -880,11 +901,11 @@ function analyzePixelSourceData(data, width = 0, height = 0) {
       return { hex: `#${toHexByte(r)}${toHexByte(g)}${toHexByte(b)}` };
     });
 
-  const avgLum = visiblePixels ? lumSum / visiblePixels : 0;
-  const lumVariance = visiblePixels ? Math.max(0, lumSqSum / visiblePixels - avgLum * avgLum) : 0;
-  const redAveragePercent = visiblePixels ? (rSum / visiblePixels / 255) * 100 : -1;
-  const greenAveragePercent = visiblePixels ? (gSum / visiblePixels / 255) * 100 : -1;
-  const blueAveragePercent = visiblePixels ? (bSum / visiblePixels / 255) * 100 : -1;
+  const avgLum = visiblePixels ? lumSum / alphaWeightSum : 0;
+  const lumVariance = visiblePixels ? Math.max(0, lumSqSum / alphaWeightSum - avgLum * avgLum) : 0;
+  const redAveragePercent = visiblePixels ? (rSum / alphaWeightSum / 255) * 100 : -1;
+  const greenAveragePercent = visiblePixels ? (gSum / alphaWeightSum / 255) * 100 : -1;
+  const blueAveragePercent = visiblePixels ? (bSum / alphaWeightSum / 255) * 100 : -1;
 
   return {
     visiblePixels,
@@ -892,8 +913,8 @@ function analyzePixelSourceData(data, width = 0, height = 0) {
     transparentPercent: (transparentPixels / totalPixels) * 100,
     translucentPercent: (translucentPixels / totalPixels) * 100,
     opaquePercent: (opaquePixels / totalPixels) * 100,
-    brightness: visiblePixels ? (lumSum / visiblePixels / 255) * 100 : -1,
-    saturation: visiblePixels ? (satSum / visiblePixels) * 100 : -1,
+    brightness: visiblePixels ? (lumSum / alphaWeightSum / 255) * 100 : -1,
+    saturation: visiblePixels ? (satSum / alphaWeightSum) * 100 : -1,
     hue,
     contrastPercent: Math.sqrt(lumVariance) / 255 * 100,
     dynamicRangePercent: visiblePixels ? ((lumaMax - lumaMin) / 255) * 100 : -1,
@@ -917,15 +938,7 @@ function analyzePixelSourceData(data, width = 0, height = 0) {
 
 async function computeImageAnalysisFromSource(sourceUrl) {
   try {
-    const img = new Image();
-    img.decoding = "async";
-    img.referrerPolicy = "no-referrer";
-    if (!String(sourceUrl || "").startsWith("data:")) img.crossOrigin = "anonymous";
-    await new Promise((resolve, reject) => {
-      img.onload = () => resolve();
-      img.onerror = () => reject(new Error("image load failed"));
-      img.src = sourceUrl;
-    });
+    const img = await loadAnalysisImage(sourceUrl);
     if (!img.naturalWidth || !img.naturalHeight) return null;
 
     const maxEdge = 96;
@@ -1758,11 +1771,11 @@ async function loadAndShowMetadata(img) {
     detailsEl.classList.add("imv-details-loading");
   }
   try {
-    const meta = await chrome.runtime.sendMessage({
+    const meta = await requestImageMetadata({
       type: "GET_IMAGE_METADATA",
       url: img.src,
       includeDataUrl: true
-    });
+    }, true);
     if (requestId !== activeMetadataRequestId) return;
     renderMetadata(img, meta || {});
   } catch (e) {
@@ -1787,9 +1800,19 @@ function getImageVariantSizeScore(item) {
 }
 
 function getImageVariantGroupKey(item) {
-  const fileName = String(item?.fileName || getFileName(item?.img?.src || "")).trim().toLowerCase();
-  const type = String(item?.normalizedType || "").trim().toLowerCase();
-  return `${fileName}::${type}`;
+  // A basename is not an identity: unrelated directories/hosts often use image.jpg.
+  // Only query-sized variants of the same resource are grouped conservatively.
+  try {
+    const url = new URL(item.img.src, window.location.href);
+    if (!/^https?:$/.test(url.protocol)) return url.href;
+    for (const key of [...url.searchParams.keys()]) {
+      if (/^(w|h|width|height|size|quality|q|dpr|fit|format|fm)$/i.test(key)) url.searchParams.delete(key);
+    }
+    url.searchParams.sort();
+    return url.href;
+  } catch {
+    return String(item?.img?.src || "");
+  }
 }
 
 function buildVisibleImageItems(imageItems, selectedAbsolute) {
@@ -1854,6 +1877,8 @@ function createImageRow(img, isSelected, preloadedListMeta = null, variantCount 
 
   const thumb = document.createElement("img");
   thumb.className = "imv-thumb";
+  thumb.loading = "lazy";
+  thumb.decoding = "async";
   thumb.src = img.src;
 
   const meta = document.createElement("div");
@@ -1964,7 +1989,7 @@ function renderList(images, selectedSrc, hydrate = true) {
     empty.className = "imv-empty-note";
     empty.textContent = listSearchQuery ? "No images match current filters and search." : "No images match current filters.";
     listItemsEl.appendChild(empty);
-    return;
+    // Still hydrate: metadata may reveal a matching type or search field.
   }
 
   for (const item of visibleItems) {
@@ -1973,33 +1998,20 @@ function renderList(images, selectedSrc, hydrate = true) {
   }
 
   if (!hydrate) return;
-  if (isColorSortKey(listSortKey)) {
-    const missingColor = images.filter((img) => !imageColorStatsCache.has(safeAbsoluteUrl(img.src)));
-    if (missingColor.length) {
-      const colorToken = ++listColorHydrationToken;
-      Promise.all(missingColor.map((img) => getColorStatsForImage(img.src)))
-        .then(() => {
-          if (colorToken !== listColorHydrationToken) return;
-          if (token !== listRenderToken) return;
-          renderList(images, selectedImageSrc, false);
-        })
-        .catch(() => {
-          // Ignore color-stat hydration failures.
-        });
-    }
-  }
-  const missing = images.filter((img) => !imageMetaCache.has(safeAbsoluteUrl(img.src)));
-  if (!missing.length) return;
   const hydrationToken = ++listHydrationToken;
-  Promise.all(missing.map((img) => getListMetadataForImage(img.src)))
-    .then(() => {
-      if (hydrationToken !== listHydrationToken) return;
-      if (token !== listRenderToken) return;
-      renderList(images, selectedImageSrc, false);
-    })
-    .catch(() => {
-      // Ignore hydration failures; individual rows already handle fallbacks.
-    });
+  const colorToken = ++listColorHydrationToken;
+  const missing = images.filter((img) => !imageMetaCache.has(safeAbsoluteUrl(img.src)));
+  const missingColor = isColorSortKey(listSortKey)
+    ? images.filter((img) => !imageColorStatsCache.has(safeAbsoluteUrl(img.src))) : [];
+  if (!missing.length && !missingColor.length) return;
+  Promise.all([
+    ...missing.map((img) => getListMetadataForImage(img.src)),
+    ...missingColor.map((img) => getColorStatsForImage(img.src))
+  ]).then(() => {
+    if (hydrationToken !== listHydrationToken || colorToken !== listColorHydrationToken) return;
+    if (token !== listRenderToken || overlayClosing) return;
+    renderList(images, selectedImageSrc, false);
+  }).catch(() => { /* Individual requests already supply fallback values. */ });
 }
 
 function updateSelectedRow(selectedSrc) {
@@ -2061,6 +2073,7 @@ async function downloadAllImages() {
 }
 
 function scanNow(selectedSrc) {
+  activeMetadataRequestId += 1;
   setStatusMessage("Scanning...");
   const images = collectImages();
   lastScannedImages = images;
@@ -2093,6 +2106,13 @@ function closeOverlay() {
   if (!overlayRoot || overlayClosing) return;
 
   closeFullscreenImage();
+  metadataQueue.clear();
+  colorAnalysisQueue.clear();
+  // Invalidate pending work immediately, not after the closing animation.
+  activeMetadataRequestId += 1;
+  listRenderToken += 1;
+  listHydrationToken += 1;
+  listColorHydrationToken += 1;
   overlayClosing = true;
   const rootToRemove = overlayRoot;
   rootToRemove.classList.remove("is-open");

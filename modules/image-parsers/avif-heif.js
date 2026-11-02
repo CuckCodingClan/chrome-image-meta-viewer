@@ -54,7 +54,8 @@ export function parseAvifHeifInfo(arrayBuffer) {
   let xmp = false;
   let exif = false;
 
-  const walkBoxes = (start, end) => {
+  const walkBoxes = (start, end, depth = 0) => {
+    if (depth > 32) return;
     let offset = start;
     while (offset + 8 <= end && offset + 8 <= bytes.length) {
       let size = readU32(bytes, offset);
@@ -70,7 +71,7 @@ export function parseAvifHeifInfo(arrayBuffer) {
       } else if (size === 0) {
         size = end - offset;
       }
-      if (!size || offset + size > bytes.length || size < headerSize) break;
+      if (!size || offset + size > end || offset + size > bytes.length || size < headerSize) break;
       const dataStart = offset + headerSize;
       const dataEnd = offset + size;
 
@@ -83,12 +84,12 @@ export function parseAvifHeifInfo(arrayBuffer) {
         }
       }
 
-      if (type === "pixi" && dataStart + 2 <= dataEnd) {
-        const count = bytes[dataStart + 1];
-        if (count > 0 && dataStart + 2 + count <= dataEnd) {
+      if (type === "pixi" && dataStart + 5 <= dataEnd) {
+        const count = bytes[dataStart + 4];
+        if (count > 0 && dataStart + 5 + count <= dataEnd) {
           channels = Math.max(channels, count);
           for (let i = 0; i < count; i += 1) {
-            bitDepthPerChannel = Math.max(bitDepthPerChannel, bytes[dataStart + 2 + i]);
+            bitDepthPerChannel = Math.max(bitDepthPerChannel, bytes[dataStart + 5 + i]);
           }
           if (count >= 4) alpha = true;
         }
@@ -121,7 +122,7 @@ export function parseAvifHeifInfo(arrayBuffer) {
       }
 
       if (["meta", "moov", "trak", "mdia", "minf", "stbl", "iprp", "ipco", "iinf", "iloc", "iref"].includes(type)) {
-        walkBoxes(dataStart + (type === "meta" ? 4 : 0), dataEnd);
+        walkBoxes(dataStart + (type === "meta" ? 4 : 0), dataEnd, depth + 1);
       }
 
       offset += size;

@@ -134,7 +134,59 @@
     return card;
   }
 
+  function createBoundedCache(limit = 256) {
+    if (!Number.isInteger(limit) || limit < 1) throw new RangeError("Invalid cache limit");
+    return new class extends Map {
+      get(key) {
+        if (!super.has(key)) return undefined;
+        const value = super.get(key);
+        super.delete(key);
+        super.set(key, value);
+        return value;
+      }
+      set(key, value) {
+        super.delete(key);
+        super.set(key, value);
+        while (this.size > limit) super.delete(this.keys().next().value);
+        return this;
+      }
+    }();
+  }
+
+  function createTaskQueue(concurrency = 4) {
+    if (!Number.isInteger(concurrency) || concurrency < 1) throw new RangeError("Invalid concurrency");
+    let active = 0;
+    const pending = [];
+    function pump() {
+      while (active < concurrency && pending.length) {
+        const { task, resolve, reject } = pending.shift();
+        active += 1;
+        Promise.resolve().then(task).then(resolve, reject).finally(() => {
+          active -= 1;
+          pump();
+        });
+      }
+    }
+    return {
+      run(task, priority = false) {
+        return new Promise((resolve, reject) => {
+          const entry = { task, resolve, reject };
+          if (priority) pending.unshift(entry);
+          else pending.push(entry);
+          pump();
+        });
+      },
+      clear() {
+        const error = new Error("Image work cancelled");
+        error.name = "AbortError";
+        for (const entry of pending.splice(0)) entry.reject(error);
+      }
+    };
+  }
+
   globalScope.ImageMetaShared = {
+    createBoundedCache,
+    createTaskQueue,
     getFileName,
     formatExifDate,
     toPositiveInt,
