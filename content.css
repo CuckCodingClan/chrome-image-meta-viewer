@@ -183,6 +183,7 @@
 }
 
 .imv-list-action-btn {
+  display: flex;
   width: 100%;
   justify-content: center;
   gap: 8px;
