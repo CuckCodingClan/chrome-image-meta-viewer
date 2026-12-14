@@ -1657,6 +1657,34 @@ function carryCanvasFrame(previous, next) {
   } catch { /* A tainted/unavailable previous canvas must not block navigation. */ }
 }
 
+// Why the inline (same-origin) copy is missing, so a pixel failure can say more
+// than "cross-origin". Mirrors the service worker's inline rules (image/*, <=12 MiB).
+const PIXELS_INLINE_LIMIT_BYTES = 12 * 1024 * 1024;
+function describeMissingPixelCopy(img, meta) {
+  if (meta?.imageDataUrl) return "";
+  const info = meta?.fetchInfo || {};
+  const src = String(img?.src || "");
+  if (info.error) return src.startsWith("blob:") ? "blob: URL not readable by the extension" : "fetch failed";
+  if (info.ok === false) return info.status ? `HTTP ${info.status}` : "fetch failed";
+  const type = String(info.contentType || "").toLowerCase();
+  if (type && !type.startsWith("image/")) return `served as ${type.split(";")[0].trim()}`;
+  const length = Number(info.contentLength || 0);
+  if (length > PIXELS_INLINE_LIMIT_BYTES) return "larger than 12 MiB";
+  return "";
+}
+
+function setDetailNote(noteEl, text) {
+  if (!noteEl) return;
+  noteEl.textContent = text || "";
+  noteEl.hidden = !text;
+}
+
+function clearStaleCanvas(canvas) {
+  try {
+    canvas.getContext("2d", { willReadFrequently: false })?.clearRect(0, 0, canvas.width, canvas.height);
+  } catch { /* An unavailable context leaves nothing to clear. */ }
+}
+
 function renderMetadata(img, meta) {
   const previousScopeCanvas = detailsEl.querySelector(".imv-scope-canvas");
   const previousPreviewCanvas = detailsEl.querySelector(".imv-preview-canvas");
@@ -1678,6 +1706,7 @@ function renderMetadata(img, meta) {
   preview.className = "imv-preview-source";
   preview.dataset.imvSourceKey = img.src;
   preview.dataset.imvNoCache = /(?:^|,)\s*(?:no-store|no-cache)\b/i.test(String(meta.headers?.["cache-control"] || "")) ? "1" : "0";
+  preview.dataset.imvPixelsHint = describeMissingPixelCopy(img, meta);
   preview.src = previewSrc;
   preview.alt = img.alt || "Image preview";
 
@@ -1690,20 +1719,48 @@ function renderMetadata(img, meta) {
   previewCanvas.className = "imv-preview-canvas";
   carryCanvasFrame(previousPreviewCanvas, previewCanvas);
   previewCanvas.title = "Click to open full screen";
+  const previewNote = document.createElement("div");
+  previewNote.className = "imv-preview-note";
+  previewNote.setAttribute("role", "status");
+  previewNote.hidden = true;
+  let previewFailed = false;
   const applyPreviewMode = () => {
+    if (previewFailed) return;
     const ok = previewModes?.renderToCanvas?.(preview, previewCanvas);
     const mode = previewModes?.getMode?.() || "normal";
     previewMedia.classList.toggle("is-alpha-mode", previewModes?.isAlphaMode?.() || false);
-    if (!ok) return;
+    const renderError = previewModes?.getLastRenderError?.() || "";
+    previewCanvas.classList.remove("is-stale");
+    if (!ok) {
+      if (renderError) {
+        const hint = preview.dataset.imvPixelsHint;
+        setDetailNote(previewNote, `${previewModes?.getModeLabel?.() || "Preview mode"} unavailable: ${renderError}${hint ? ` (${hint})` : ""}. Showing the normal image.`);
+        previewCanvas.dataset.previewMode = "normal";
+        refreshFullscreenImageFromCanvas(previewCanvas, preview.alt);
+      }
+      return;
+    }
+    setDetailNote(previewNote, "");
     previewCanvas.dataset.previewMode = mode;
     refreshFullscreenImageFromCanvas(previewCanvas, `${preview.alt} (${previewModes?.getModeLabel?.() || "Normal"})`);
   };
   preview.addEventListener("load", applyPreviewMode);
+  preview.addEventListener("error", () => {
+    // Drop the carried frame of the previous image; it must not pose as this one.
+    previewFailed = true;
+    clearStaleCanvas(previewCanvas);
+    previewCanvas.classList.add("is-stale");
+    delete previewCanvas.dataset.previewMode;
+    const hint = preview.dataset.imvPixelsHint;
+    setDetailNote(previewNote, `Preview unavailable: image failed to load${hint ? ` (${hint})` : ""}`);
+    refreshFullscreenImageFromCanvas(previewCanvas, preview.alt);
+  });
   const previewModeControls = previewModes?.createControls?.(document, chrome.runtime, () => applyPreviewMode()) || document.createElement("div");
   previewCanvas.addEventListener("click", () => {
     toggleFullscreenImage(previewCanvas, `${preview.alt} (${previewModes?.getModeLabel?.() || "Normal"})`);
   });
   previewMedia.appendChild(previewCanvas);
+  previewMedia.appendChild(previewNote);
   previewMedia.appendChild(previewModeControls);
   previewMedia.appendChild(preview);
   previewContent.appendChild(previewMedia);

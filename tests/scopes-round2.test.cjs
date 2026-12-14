@@ -166,3 +166,118 @@ test('fullscreen preview copies the preview canvas instead of a synchronous PNG 
   run(`toggleFullscreenImage(src, 'x')`);
   assert.equal(run('fullscreenImageOverlayEl'), null, 'second toggle closes');
 });
+
+// R1 ---------------------------------------------------------------------
+function scopeSwitcherHarness({ readable = true, hint = '' } = {}) {
+  const events = [], ops = [], timers = new Map();
+  let id = 0;
+  const securityError = Object.assign(new Error('tainted'), { name: 'SecurityError' });
+  const ctx = new Proxy({
+    clearRect: (...a) => ops.push(['clearRect', ...a]),
+    fillRect(...a) { ops.push(['fillRect', this.fillStyle, ...a]); },
+    drawImage: () => ops.push(['drawImage'])
+  }, { get: (o, k) => (k in o ? o[k] : () => {}) });
+  const sampler = { width: 1, height: 1, getContext: () => ({
+    drawImage() {}, getImageData() { if (!h.readable) throw securityError; return { data: new Uint8ClampedArray([200, 100, 50, 255]) }; }
+  }) };
+  const context = vm.createContext({
+    performance: { now: () => 0 }, requestAnimationFrame: () => ++id, cancelAnimationFrame() {},
+    setTimeout: (fn) => { timers.set(++id, fn); return id; }, clearTimeout: k => timers.delete(k),
+    CustomEvent: class { constructor(type, opts) { this.type = type; this.detail = opts.detail; } },
+    window: {}, document: { createElement: () => sampler }
+  });
+  vm.runInContext(SCOPES.replace('global.ImageMetaScopes = {', EXPOSE), context);
+  const listeners = {};
+  const preview = { isConnected: true, complete: true, naturalWidth: 1, naturalHeight: 1, src: 'https://cdn.test/b.jpg',
+    dataset: { imvPixelsHint: hint }, addEventListener(type, fn) { (listeners[type] ||= []).push(fn); } };
+  const classes = new Set();
+  const canvas = { width: 640, height: 240, clientWidth: 256, clientHeight: 90, isConnected: true, dataset: {}, style: {},
+    classList: { add: c => classes.add(c), remove: c => classes.delete(c) }, getContext: () => ctx,
+    dispatchEvent: e => events.push(e.detail) };
+  const note = { textContent: '', hidden: true };
+  const h = { readable, events, ops, timers, preview, canvas, note, classes, listeners, api: context.testScopes };
+  h.rerender = context.testScopes.attachScopeSwitcher(preview, { querySelectorAll: () => [] }, canvas, note, null, null, null, null, true);
+  return h;
+}
+
+test('unreadable pixels clear the carried frame and show a visible reason (R1)', () => {
+  const h = scopeSwitcherHarness({ readable: false, hint: 'served as application/octet-stream' });
+  h.rerender(true);
+  assert.equal(h.note.hidden, false);
+  assert.equal(h.note.textContent, 'Pixels unavailable: cross-origin image (served as application/octet-stream)');
+  assert.deepEqual(h.ops.slice(0, 2), [['clearRect', 0, 0, 640, 240], ['fillRect', '#1b1e22', 0, 0, 640, 240]],
+    'the previous image\'s carried pixels are painted over at the same size');
+  assert.equal(h.canvas.dataset.imvPixels, 'unavailable');
+  assert.ok(h.classes.has('is-pixels-unavailable'), 'stale frame is dimmed');
+  assert.deepEqual({ ...h.events.at(-1) }, { scope: 'histogram', animate: false, quality: 'none', unavailable: true });
+  assert.equal(h.timers.size, 0, 'no HQ refinement of an unreadable image');
+});
+
+test('preview load failure (404/CSP) marks the scope unavailable even after a carried frame (R1)', () => {
+  const h = scopeSwitcherHarness({ hint: 'HTTP 404' });
+  h.listeners.error.forEach(fn => fn());
+  assert.equal(h.note.textContent, 'Pixels unavailable: image failed to load (HTTP 404)');
+  assert.equal(h.events.at(-1).unavailable, true);
+  assert.ok(h.ops.some(op => op[0] === 'fillRect'));
+});
+
+test('a readable image after an unavailable one hides the note and renders normally (R1)', () => {
+  const h = scopeSwitcherHarness({ readable: false });
+  h.rerender(false);
+  assert.equal(h.note.hidden, false);
+  h.readable = true;
+  h.rerender(false);
+  assert.equal(h.note.hidden, true);
+  assert.equal(h.note.textContent, '');
+  assert.equal(h.canvas.dataset.imvPixels, undefined);
+  assert.ok(!h.classes.has('is-pixels-unavailable'));
+  assert.equal(h.events.at(-1).unavailable, false);
+  assert.equal(h.events.at(-1).quality, 'hq');
+});
+
+test('scope card owns a hidden status note element (R1)', () => {
+  const made = [];
+  const el = tag => { const e = { tag, children: [], dataset: {}, style: {}, attributes: {}, classList: { add() {}, remove() {}, toggle() {}, contains: () => false },
+    setAttribute(k, v) { this.attributes[k] = v; }, removeAttribute() {}, addEventListener() {}, appendChild(c) { this.children.push(c); return c; },
+    querySelectorAll: () => [], getContext: () => null }; made.push(e); return e; };
+  const h = loadScopes({ document: { createElement: el, addEventListener() {}, removeEventListener() {} } });
+  const card = h.scopes.createScopeCard({ createElement: el }, { getURL: p => p },
+    { complete: false, naturalWidth: 0, dataset: {}, addEventListener() {} });
+  const note = card.children.find(c => c.className === 'imv-scope-note');
+  assert.ok(note, 'note element exists');
+  assert.equal(note.hidden, true);
+  assert.equal(note.attributes.role, 'status');
+});
+
+test('pixel preview modes on a tainted image show the real image instead of a stale frame (R1)', () => {
+  const draws = [];
+  const readCtx = { drawImage() {}, getImageData() { throw Object.assign(new Error('x'), { name: 'SecurityError' }); } };
+  const context = vm.createContext({ document: { createElement: () => ({ getContext: () => readCtx }) } });
+  vm.runInContext(fs.readFileSync(path.join(__dirname, '../modules/preview-modes.js'), 'utf8')
+    .replace('    createControls,', '    setModeForTest: m => selectedPreviewMode = m,\n    createControls,'), context);
+  const api = context.ImageMetaPreviewModes;
+  const source = { naturalWidth: 4, naturalHeight: 2 };
+  const canvas = { getContext: () => ({ clearRect() {}, drawImage: (s, ...a) => draws.push([s, ...a]), putImageData() { throw Error('no'); } }) };
+  for (const mode of ['falseColor', 'peaking', 'alpha']) {
+    api.setModeForTest(mode);
+    draws.length = 0;
+    assert.equal(api.renderToCanvas(source, canvas), false);
+    assert.equal(api.getLastRenderError(), 'cross-origin image');
+    assert.deepEqual(draws, [[source, 0, 0, 4, 2]]);
+  }
+  api.setModeForTest('normal');
+  assert.equal(api.renderToCanvas(source, canvas), true);
+  assert.equal(api.getLastRenderError(), '');
+});
+
+test('missing inline pixel copy is explained by fetch status, type, size or blob (R1)', () => {
+  const { run } = setupContent();
+  const d = (src, fetchInfo, imageDataUrl = '') => run(`describeMissingPixelCopy(${JSON.stringify({ src })}, ${JSON.stringify({ fetchInfo, imageDataUrl })})`);
+  assert.equal(d('https://a.test/x.jpg', { ok: true, contentType: 'image/jpeg' }, 'data:image/jpeg;base64,AA'), '');
+  assert.equal(d('https://a.test/x.jpg', { ok: false, status: 404 }), 'HTTP 404');
+  assert.equal(d('https://a.test/x', { ok: true, contentType: 'application/octet-stream' }), 'served as application/octet-stream');
+  assert.equal(d('https://a.test/x.jpg', { ok: true, contentType: 'image/jpeg', contentLength: String(13 * 1024 * 1024) }), 'larger than 12 MiB');
+  assert.equal(d('blob:https://a.test/1', { error: 'TypeError: Failed to fetch' }), 'blob: URL not readable by the extension');
+  assert.equal(d('https://a.test/x.jpg', { error: 'TypeError: Failed to fetch' }), 'fetch failed');
+  assert.equal(d('https://a.test/x.jpg', { ok: true, contentType: 'image/jpeg' }), '');
+});

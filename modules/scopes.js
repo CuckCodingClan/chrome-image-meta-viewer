@@ -163,8 +163,9 @@
       sampleCtx.drawImage(imageEl, 0, 0, sampleW, sampleH);
       const data = sampleCtx.getImageData(0, 0, sampleW, sampleH).data;
       return { data, sampleW, sampleH, quality };
-    } catch {
-      return { error: "Scopes unavailable (cross-origin image)." };
+    } catch (error) {
+      const reason = error?.name === "SecurityError" ? "cross-origin image" : "image could not be read";
+      return { error: `Scopes unavailable (${reason}).`, reason };
     }
   }
 
@@ -888,6 +889,26 @@
     drawHistogramFromPixels(sample.data, canvasEl, noteEl, animate);
   }
 
+  function cancelScopeAnimations(canvasEl) {
+    const previous = histogramAnimFrames.get(canvasEl);
+    if (previous) cancelAnimationFrame(previous.rafId);
+    histogramAnimFrames.delete(canvasEl);
+    cancelScopeBlendAnimation(canvasEl);
+  }
+
+  // Paint the plain scope background over a carried/stale frame (size kept, so
+  // the layout does not jump). The next real image then blends in from it.
+  function clearScopeCanvas(canvasEl) {
+    lastHistogramNorm = null;
+    try {
+      const ctx = canvasEl.getContext?.("2d", { willReadFrequently: false });
+      if (!ctx) return;
+      ctx.clearRect(0, 0, canvasEl.width, canvasEl.height);
+      ctx.fillStyle = getScopeBackgroundColor(canvasEl);
+      ctx.fillRect(0, 0, canvasEl.width, canvasEl.height);
+    } catch { /* A lost/unavailable context must not break navigation. */ }
+  }
+
   function attachScopeSwitcher(
     previewImage,
     controlsEl,
@@ -924,17 +945,46 @@
       if (sample && sampleQuality === "fullscreen" && targetQuality !== "fullscreen") return sample;
       if (sample && sampleQuality === "hq" && targetQuality === "fast") return sample;
       const next = sampleImagePixels(previewImage, targetQuality);
+      // Failures are not cached, so a later render can still succeed.
+      if (next.error) return next;
       sample = next;
       sampleQuality = targetQuality;
       return next;
     };
 
-    const dispatchScopeRendered = (animate) => {
+    const dispatchScopeRendered = (animate, unavailable = false) => {
       scopeCanvas.dispatchEvent(
         new CustomEvent("imv-scope-rendered", {
-          detail: { scope: activeScope, animate: Boolean(animate), quality: sampleQuality }
+          detail: { scope: activeScope, animate: Boolean(animate), quality: sampleQuality, unavailable }
         })
       );
+    };
+
+    // Never leave the previous image's carried frame on screen when this
+    // image's pixels cannot be read: clear it and say why.
+    const pixelsUnavailableText = (reason) => {
+      const hint = String(previewImage.dataset?.imvPixelsHint || "").trim();
+      return `Pixels unavailable: ${reason || "image could not be read"}${hint ? ` (${hint})` : ""}`;
+    };
+    const showScopeNote = (text) => {
+      if (!scopeNote) return;
+      scopeNote.textContent = text || "";
+      scopeNote.hidden = !text;
+    };
+    const markPixelsUnavailable = (reason) => {
+      clearHqTimer();
+      cancelScopeAnimations(scopeCanvas);
+      clearScopeCanvas(scopeCanvas);
+      scopeCanvas.dataset.imvPixels = "unavailable";
+      scopeCanvas.classList?.add?.("is-pixels-unavailable");
+      showScopeNote(pixelsUnavailableText(reason));
+      dispatchScopeRendered(false, true);
+    };
+    const markPixelsAvailable = () => {
+      if (scopeCanvas.dataset.imvPixels !== "unavailable") return;
+      delete scopeCanvas.dataset.imvPixels;
+      scopeCanvas.classList?.remove?.("is-pixels-unavailable");
+      showScopeNote("");
     };
 
     const renderCurrentScope = (animate = false) => {
@@ -947,9 +997,10 @@
         : (isFullscreenScope ? "fullscreen" : "hq");
       const nextSample = getSample(targetQuality);
       if (nextSample.error) {
-        if (scopeNote) scopeNote.textContent = nextSample.error;
+        markPixelsUnavailable(nextSample.reason);
         return;
       }
+      markPixelsAvailable();
       renderScope(activeScope, nextSample, scopeCanvas, scopeNote, animate);
       dispatchScopeRendered(animate);
 
@@ -963,7 +1014,10 @@
           return;
         }
         const hqSample = getSample("hq");
-        if (hqSample.error) return;
+        if (hqSample.error) {
+          markPixelsUnavailable(hqSample.reason);
+          return;
+        }
         // Refinement changes trace density too; blend it rather than snapping
         // to the HQ bitmap after the navigation transition has completed.
         const animateRefinement = activeScope !== "histogram";
@@ -1032,14 +1086,11 @@
         previewImage.addEventListener("load", initialRender, { once: true });
       }
     }
-    previewImage.addEventListener(
-      "error",
-      () => {
-        clearHqTimer();
-        if (scopeNote) scopeNote.textContent = "Scopes unavailable.";
-      },
-      { once: true }
-    );
+    previewImage.addEventListener("error", () => {
+      sample = null;
+      sampleQuality = "none";
+      markPixelsUnavailable("image failed to load");
+    });
     return (animate = false) => renderCurrentScope(animate);
   }
 
@@ -1172,15 +1223,21 @@
     attachSliderDragOpacity(guideSetting.input);
     attachSliderDragOpacity(traceSetting.input);
 
+    const scopeNote = doc.createElement("div");
+    scopeNote.className = "imv-scope-note";
+    scopeNote.setAttribute("role", "status");
+    scopeNote.hidden = true;
+
     scopeCard.appendChild(controls);
     scopeCard.appendChild(settingsPanel);
     scopeCard.appendChild(scopeCanvas);
+    scopeCard.appendChild(scopeNote);
 
     const rerenderScope = attachScopeSwitcher(
       previewImage,
       controls,
       scopeCanvas,
-      null,
+      scopeNote,
       guideSetting.input,
       guideSetting.valueEl,
       traceSetting.input,

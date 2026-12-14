@@ -69,7 +69,10 @@
     };
   }
 
+  let lastRenderError = "";
+
   function renderToCanvas(sourceImg, canvasEl) {
+    lastRenderError = "";
     const mode = selectedPreviewMode;
     if (!sourceImg || !canvasEl || !sourceImg.naturalWidth || !sourceImg.naturalHeight) return false;
 
@@ -99,7 +102,16 @@
     const readCtx = readback.getContext("2d", { willReadFrequently: true });
     if (!readCtx) return false;
     readCtx.drawImage(sourceImg, 0, 0, w, h);
-    const img = readCtx.getImageData(0, 0, w, h);
+    let img;
+    try {
+      img = readCtx.getImageData(0, 0, w, h);
+    } catch (error) {
+      // Cross-origin pixels cannot be analysed. Show the real image unmodified
+      // (never a stale frame) and report why the mode is not applied.
+      lastRenderError = error?.name === "SecurityError" ? "cross-origin image" : "image could not be read";
+      ctx.drawImage(sourceImg, 0, 0, w, h);
+      return false;
+    }
     const data = img.data;
     if (mode === "falseColor") {
       for (let i = 0; i < data.length; i += 4) {
@@ -240,6 +252,7 @@
     getModeLabel: () => getModeLabel(selectedPreviewMode),
     isAlphaMode: () => selectedPreviewMode === "alpha",
     getFalseColorRgb,
+    getLastRenderError: () => lastRenderError,
     renderToCanvas
   };
 })(globalThis);
