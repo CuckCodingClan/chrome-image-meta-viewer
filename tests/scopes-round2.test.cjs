@@ -61,3 +61,17 @@ test('scope background is read from the overlay root once, with a default when a
   empty.api.drawHistogramFromPixels(px, empty.canvas, null);
   assert.equal(empty.fills[0], '#1b1e22');
 });
+
+// P13 --------------------------------------------------------------------
+test('backdrop animates opacity only and keeps one static blur', () => {
+  const css = fs.readFileSync(path.join(__dirname, '../content.css'), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
+  const rules = [...css.matchAll(/([^{}]*\.imv-backdrop[^{}]*)\{([^}]*)\}/g)];
+  assert.ok(rules.length >= 1);
+  const blurs = new Set();
+  for (const [, , body] of rules) {
+    const transition = body.match(/transition:\s*([^;]*)/);
+    if (transition) assert.ok(!/filter/.test(transition[1]), 'backdrop-filter must not be transitioned');
+    for (const m of body.matchAll(/backdrop-filter:\s*([^;]*)/g)) blurs.add(m[1].trim());
+  }
+  assert.deepEqual([...blurs], ['blur(6px)'], 'only the base rule sets the (static) blur');
+});
