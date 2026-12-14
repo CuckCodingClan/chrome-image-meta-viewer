@@ -5,7 +5,8 @@ function readAsciiAt(view, offset, length) {
 }
 
 export function parseGifInfo(view) {
-  if (view.byteLength < 10) return { format: "gif", compression: "LZW" };
+  // Header (6) + logical screen width/height (4) + packed flags byte at offset 10.
+  if (view.byteLength < 11) return { format: "gif", compression: "LZW" };
   const head = readAsciiAt(view, 0, 6);
   if (head !== "GIF87a" && head !== "GIF89a") return { format: "gif", compression: "LZW" };
   const width = view.getUint16(6, true);
@@ -23,6 +24,7 @@ export function parseGifInfo(view) {
   while (offset < view.byteLength) {
     const b = view.getUint8(offset);
     if (b === 0x21) {
+      if (offset + 1 >= view.byteLength) break; // truncated after the extension introducer
       const label = view.getUint8(offset + 1);
       if (label === 0xf9 && offset + 8 <= view.byteLength) {
         const blockSize = view.getUint8(offset + 2);

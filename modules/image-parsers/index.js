@@ -106,15 +106,21 @@ export function parseImageInfo(arrayBuffer, contentType = "") {
                           ? "ico"
                           : "");
 
-  if (format === "jpeg") return parseJpegInfo(view);
-  if (format === "png") return parsePngInfo(view);
-  if (format === "gif") return parseGifInfo(view);
-  if (format === "webp") return parseWebpInfo(view);
-  if (format === "avif" || format === "heif") return parseAvifHeifInfo(arrayBuffer);
-  if (format === "jxl") return parseJxlInfo(arrayBuffer);
-  if (format === "svg") return parseSvgInfo(arrayBuffer);
-  if (format === "bmp") return parseBmpInfo(view);
-  if (format === "ico") return parseIcoInfo(arrayBuffer);
-  if (format === "tiff") return parseTiffInfo(arrayBuffer);
+  // A parser bug or a hostile file must not fail the whole metadata response (R14): report the
+  // format with the error, the caller still has headers, EXIF and the image itself.
+  try {
+    if (format === "jpeg") return parseJpegInfo(view);
+    if (format === "png") return parsePngInfo(view);
+    if (format === "gif") return parseGifInfo(view);
+    if (format === "webp") return parseWebpInfo(view);
+    if (format === "avif" || format === "heif") return parseAvifHeifInfo(arrayBuffer);
+    if (format === "jxl") return parseJxlInfo(arrayBuffer);
+    if (format === "svg") return parseSvgInfo(arrayBuffer);
+    if (format === "bmp") return parseBmpInfo(view);
+    if (format === "ico") return parseIcoInfo(arrayBuffer);
+    if (format === "tiff") return parseTiffInfo(arrayBuffer);
+  } catch (e) {
+    return { format, _error: String(e) };
+  }
   return format ? { format } : {};
 }

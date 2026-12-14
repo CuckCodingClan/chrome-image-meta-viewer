@@ -39,10 +39,13 @@ export function parseBmpInfo(view) {
     height = view.getUint16(20, true);
     bitDepth = view.getUint16(24, true);
   } else {
+    // BITMAPINFOHEADER-style fields up to bit depth need 16 header bytes (OS/2 v2 minimum).
+    if (dibSize < 16) return { format: "bmp" };
     width = Math.abs(view.getInt32(18, true));
     height = Math.abs(view.getInt32(22, true));
     bitDepth = view.getUint16(28, true);
-    compression = view.getUint32(30, true);
+    // compression only exists in headers of 20+ bytes (short OS/2 v2 headers stop before it).
+    compression = dibSize >= 20 ? view.getUint32(30, true) : 0;
     channels = view.getUint16(26, true);
   }
 

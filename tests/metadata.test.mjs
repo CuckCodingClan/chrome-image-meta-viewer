@@ -290,3 +290,19 @@ test('synthetic benchmark: repeated real handler list/detail/color navigation', 
   assert.equal(uncached.parses, 240); assert.equal(cached.parses, 8);
   t.diagnostic(`SYNTHETIC 240 real handler calls, 8 images, 64KiB PNG, 2ms fetch delay: uncached=${JSON.stringify(uncached)} cached=${JSON.stringify(cached)}`);
 });
+
+test('R14: a throwing image parser degrades to partial metadata in details and ZIP export', async () => {
+  const {ctx, listener} = await worker(async () => pngResponse());
+  ctx.parseImageInfo = () => { throw new RangeError('Offset is outside the bounds of the DataView'); };
+  const meta = await metadata(listener, 'https://example.test/broken.png');
+  assert.equal(meta.fetchInfo.ok, true);
+  assert.equal(meta.fetchInfo.error, undefined);
+  assert.match(meta.imageInfo._error, /RangeError/);
+  assert.equal(Object.keys(meta.exif).length, 0);
+  const downloads = [];
+  ctx.chrome.downloads = {download: async options => {downloads.push(options); return 1;}};
+  const result = await new Promise(resolve => listener({type:'DOWNLOAD_IMAGES_ZIP', images:[{src:'https://example.test/broken.png'}]}, {}, resolve));
+  assert.equal(result.started, 1);
+  assert.equal(result.failed, 0);
+  assert.equal(downloads.length, 1);
+});

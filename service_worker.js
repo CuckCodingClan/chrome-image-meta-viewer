@@ -141,6 +141,15 @@ async function parseExifFromArrayBuffer(arrayBuffer) {
   }
 }
 
+// A parser throw degrades to partial metadata instead of failing the whole response (R14).
+function parseImageInfoSafe(arrayBuffer, contentType) {
+  try {
+    return parseImageInfo(arrayBuffer, contentType);
+  } catch (e) {
+    return { _error: String(e) };
+  }
+}
+
 function sanitizeFileName(name) {
   const cleaned = String(name || "")
     .replace(/[<>:"/\\|?*\u0000-\u001F]/g, "_")
@@ -403,7 +412,7 @@ async function loadMetadata(url) {
     lastModified: headers['last-modified'] || ''
   };
   const exif = await parseExifFromArrayBuffer(buf);
-  const imageInfo = parseImageInfo(buf, fetchInfo.contentType);
+  const imageInfo = parseImageInfoSafe(buf, fetchInfo.contentType);
   return { json: JSON.stringify({ url, headers, fetchInfo, exif, imageInfo }),
     // Larger images can reuse parsed metadata, but never keep their source bytes.
     buf: buf.byteLength <= MAX_INLINE_IMAGE_BYTES ? buf : null, contentType: String(fetchInfo.contentType).toLowerCase(),
@@ -531,7 +540,7 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
           }
 
           metadataItem.exif = await parseExifFromArrayBuffer(buf);
-          metadataItem.imageInfo = parseImageInfo(buf, metadataItem.fetchInfo.contentType);
+          metadataItem.imageInfo = parseImageInfoSafe(buf, metadataItem.fetchInfo.contentType);
           archiveSize += zipEntrySize(fileName, buf.byteLength);
           checkExportSize(archiveSize);
           entries.push({

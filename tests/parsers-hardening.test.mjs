@@ -165,3 +165,53 @@ test('R13: XMP text per file is capped across chunks', async () => {
   assert.equal(parseXmpWithBudget(' '.repeat(80) + '<dc:title><rdf:li>b</rdf:li></dc:title>', budget).title, '');
   assert.deepEqual(parseXmpWithBudget('<dc:title><rdf:li>c</rdf:li></dc:title>', budget), {});
 });
+
+// Seeds from audit/probes/fuzz-throws.mjs plus AVIF; truncations and seeded byte flips must never throw.
+const fuzzSeeds = {
+  gif: Buffer.concat([Buffer.from('GIF89a'), Buffer.from([1, 0, 1, 0, 0x80, 0, 0]), Buffer.alloc(6),
+    Buffer.from([0x21, 0xf9, 4, 0, 10, 0, 0, 0, 0x21, 0xff, 11]), Buffer.from('NETSCAPE2.0'), Buffer.from([3, 1, 0, 0, 0]),
+    Buffer.from([0x2c, 0, 0, 0, 0, 1, 0, 1, 0, 0, 2, 2, 0x4c, 1, 0, 0x3b])]),
+  bmp: (() => { const b = Buffer.alloc(58); b.write('BM'); b.writeUInt32LE(40, 14); b.writeInt32LE(1, 18); b.writeInt32LE(1, 22); b.writeUInt16LE(1, 26); b.writeUInt16LE(24, 28); return b; })(),
+  ico: (() => { const b = Buffer.alloc(22 + 40); b.writeUInt16LE(1, 2); b.writeUInt16LE(1, 4); b[6] = 16; b[7] = 16; b.writeUInt16LE(32, 12); b.writeUInt32LE(40, 14); b.writeUInt32LE(22, 18); b.writeUInt32LE(40, 22); return b; })(),
+  webp: (() => { const b = Buffer.alloc(40); b.write('RIFF'); b.writeUInt32LE(32, 4); b.write('WEBPVP8X', 8); b.writeUInt32LE(10, 16); return b; })(),
+  png: pngWithChunks([['iTXt', itxtXmp('<dc:title><rdf:li>t</rdf:li></dc:title>')]]),
+  jpeg: Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0, 16, 0x4a, 0x46, 0x49, 0x46, 0, 1, 1, 1, 0, 72, 0, 72, 0, 0,
+    0xff, 0xdb, 0, 67, 0, ...Array(64).fill(1), 0xff, 0xc0, 0, 17, 8, 0, 1, 0, 1, 3, 1, 0x22, 0, 2, 0x11, 1, 3, 0x11, 1, 0xff, 0xd9]),
+  tiff: tiffWithUndefined([[0x9000, Buffer.from('0232')], [0x927c, Buffer.alloc(80, 7)]]),
+  avif: (() => { const box = (t, d) => { const o = Buffer.alloc(8 + d.length); o.writeUInt32BE(o.length); o.write(t, 4); d.copy(o, 8); return o; };
+    return Buffer.concat([box('ftyp', Buffer.from('avif\0\0\0\0avifmif1')), box('meta', Buffer.concat([Buffer.alloc(4),
+      box('iprp', box('ipco', Buffer.concat([box('ispe', Buffer.from([0, 0, 0, 0, 0, 0, 0, 9, 0, 0, 0, 8])), box('pixi', Buffer.from([0, 0, 0, 0, 3, 8, 8, 8]))])))]))]); })()
+};
+
+test('R14: truncated and mutated files never make a parser throw', () => {
+  let seed = 1;
+  const rnd = () => ((seed = (seed * 1103515245 + 12345) & 0x7fffffff) / 0x7fffffff);
+  const failures = [];
+  for (const [fmt, base] of Object.entries(fuzzSeeds)) {
+    const tryOne = (buf, how) => {
+      for (const [name, fn] of [['parseImageInfo', () => parseImageInfo(ab(buf), `image/${fmt}`)], ['extractExif', () => extractExif(ab(buf))]]) {
+        try {
+          const out = fn();
+          if (out && out._error) failures.push(`${fmt} ${how} ${name}: ${out._error}`);
+        } catch (e) { failures.push(`${fmt} ${how} ${name}: ${e.message}`); }
+      }
+    };
+    for (let len = 0; len <= base.length; len += 1) tryOne(base.subarray(0, len), `truncate@${len}`);
+    for (let i = 0; i < 1500; i += 1) {
+      const b = Buffer.from(base);
+      for (let k = 0; k < 3; k += 1) b[Math.floor(rnd() * b.length)] = Math.floor(rnd() * 256);
+      tryOne(rnd() < 0.5 ? b.subarray(0, Math.floor(rnd() * b.length)) : b, `mutate#${i}`);
+    }
+  }
+  assert.deepEqual(failures.slice(0, 5), []);
+});
+
+test('R14: the audit GIF/BMP truncation cases return partial info', () => {
+  const gif = Buffer.alloc(14); gif.write('GIF89a'); gif.writeUInt16LE(3, 6); gif.writeUInt16LE(2, 8); gif[13] = 0x21;
+  assert.equal(parseImageInfo(ab(gif), 'image/gif').width, 3);
+  const gif10 = Buffer.alloc(10); gif10.write('GIF89a');
+  assert.deepEqual(parseImageInfo(ab(gif10), 'image/gif'), { format: 'gif', compression: 'LZW' });
+  const bmp = Buffer.alloc(30); bmp.write('BM'); bmp.writeUInt32LE(16, 14); bmp.writeInt32LE(5, 18); bmp.writeInt32LE(-4, 22); bmp.writeUInt16LE(24, 28);
+  const info = parseImageInfo(ab(bmp), 'image/bmp');
+  assert.equal(info.width, 5); assert.equal(info.height, 4); assert.equal(info.compression, 'BI_RGB'); assert.equal(info._error, undefined);
+});
