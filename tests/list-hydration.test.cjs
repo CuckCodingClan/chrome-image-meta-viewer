@@ -172,3 +172,27 @@ test('cross-origin frames get a clear message (R4)', async () => {
   await tick(5);
   assert.match(run('statusEl.textContent'), /cross-origin frame/);
 });
+
+test('held keys do not repeat actions and ZIP export runs once at a time (R8)', async () => {
+  let zips = 0, release;
+  const opened = [];
+  const { run, document } = loadContent({ images: [img(1), img(2)], windowOpen: (u) => opened.push(u),
+    sendMessage: (msg) => msg.type === 'DOWNLOAD_IMAGES_ZIP' ? (zips++, new Promise((r) => { release = r; })) : new Promise(() => {}) });
+  run('openOverlay()');
+  await tick(5);
+  const key = (k, repeat) => document.dispatch('keydown', { key: k, repeat, target: document.body });
+  key('d', false);
+  for (let i = 0; i < 5; i++) assert.equal(key('d', true).defaultPrevented, true);
+  assert.equal(zips, 1);
+  key('d', false); // second press while the first export runs
+  assert.equal(zips, 1);
+  assert.match(run('statusEl.textContent'), /already running/);
+  release({ started: 2, total: 2 });
+  await tick(5);
+  key('d', false);
+  assert.equal(zips, 2);
+  key('o', false); key('o', true); key('o', true);
+  assert.equal(opened.length, 1);
+  key('j', false); key('j', true);
+  assert.equal(run('selectedImageSrc'), 'https://example.test/img-2.jpg', 'navigation still repeats');
+});

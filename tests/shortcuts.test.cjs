@@ -129,3 +129,10 @@ test('content.js maps navigation actions onto selectAdjacentImage in visible ord
   assert.equal(step('firstImage'), 'https://example.test/0.jpg');
   assert.equal(run('runShortcutAction("unknownAction",{})'), false);
 });
+
+test('only list navigation is repeatable while a key is held (R8)', () => {
+  const { isRepeatableAction } = globalThis.ImageMetaShortcuts;
+  for (const a of ['nextImage', 'prevImage', 'pageDown', 'pageUp']) assert.equal(isRepeatableAction(a), true, a);
+  for (const a of ['downloadVisible', 'openImage', 'copyUrl', 'rescan', 'fullscreenImage', 'nextPreviewMode', 'toggleVariants', 'cycleSort', 'toggleHelp'])
+    assert.equal(isRepeatableAction(a), false, a);
+});

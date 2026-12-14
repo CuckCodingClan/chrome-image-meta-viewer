@@ -2352,6 +2352,35 @@ function updateSelectedRow(selectedSrc) {
   }
 }
 
+let zipExportInFlight = false;
+
+// Sends one DOWNLOAD_IMAGES_ZIP at a time; a second request while one runs is
+// refused with a status message instead of starting another export.
+async function runZipExport(exportImages, label) {
+  if (zipExportInFlight) {
+    setStatusMessage("A ZIP export is already running.");
+    return false;
+  }
+  zipExportInFlight = true;
+  setStatusMessage(`Preparing ZIP for ${exportImages.length} ${label} image(s)...`);
+  try {
+    const result = await chrome.runtime.sendMessage({ type: "DOWNLOAD_IMAGES_ZIP", images: exportImages });
+    if (result?.error) {
+      setStatusMessage(`ZIP export failed: ${result.error}`);
+      return true;
+    }
+    setStatusMessage(
+      `ZIP download started with ${result?.started ?? 0}/${result?.total ?? exportImages.length} ${label} image(s).` +
+      ((result?.failed ?? 0) > 0 ? ` Failed: ${result.failed}.` : "")
+    );
+  } catch (e) {
+    setStatusMessage(`ZIP export failed: ${String(e)}`);
+  } finally {
+    zipExportInFlight = false;
+  }
+  return true;
+}
+
 async function downloadAllImages() {
   if (!lastScannedImages.length) {
     setStatusMessage("No images to export. Scan the page first.");
@@ -2363,24 +2392,7 @@ async function downloadAllImages() {
     return;
   }
 
-  const exportImages = visibleListImages.slice();
-  setStatusMessage(`Preparing ZIP for ${exportImages.length} visible image(s)...`);
-  try {
-    const result = await chrome.runtime.sendMessage({
-      type: "DOWNLOAD_IMAGES_ZIP",
-      images: exportImages
-    });
-    if (result?.error) {
-      setStatusMessage(`ZIP export failed: ${result.error}`);
-      return;
-    }
-    setStatusMessage(
-      `ZIP download started with ${result?.started ?? 0}/${result?.total ?? exportImages.length} visible image(s).` +
-      ((result?.failed ?? 0) > 0 ? ` Failed: ${result.failed}.` : "")
-    );
-  } catch (e) {
-    setStatusMessage(`ZIP export failed: ${String(e)}`);
-  }
+  await runZipExport(visibleListImages.slice(), "visible");
 }
 
 // --- List multi-select and bulk actions (logic in modules/selection.js) ---
@@ -2440,20 +2452,7 @@ function selectAllVisibleListRows() {
 async function downloadSelectedImages() {
   const exportImages = getSelectedListImages();
   if (!exportImages.length) return;
-  setStatusMessage(`Preparing ZIP for ${exportImages.length} selected image(s)...`);
-  try {
-    const result = await chrome.runtime.sendMessage({ type: "DOWNLOAD_IMAGES_ZIP", images: exportImages });
-    if (result?.error) {
-      setStatusMessage(`ZIP export failed: ${result.error}`);
-      return;
-    }
-    setStatusMessage(
-      `ZIP download started with ${result?.started ?? 0}/${result?.total ?? exportImages.length} selected image(s).` +
-      ((result?.failed ?? 0) > 0 ? ` Failed: ${result.failed}.` : "")
-    );
-  } catch (e) {
-    setStatusMessage(`ZIP export failed: ${String(e)}`);
-  }
+  await runZipExport(exportImages, "selected");
 }
 
 async function copySelectedUrls() {
@@ -2945,6 +2944,13 @@ function openOverlay(initialSelectedSrc) {
       typing: isShortcutTypingTarget(event.target)
     });
     if (!action) return;
+    if (event.repeat && !globalThis.ImageMetaShortcuts?.isRepeatableAction?.(action)) {
+      // Held key: swallow the repeats so they neither re-run the action nor
+      // reach the page.
+      event.preventDefault();
+      event.stopPropagation();
+      return;
+    }
     if (runShortcutAction(action, event) !== false) {
       event.preventDefault();
       event.stopPropagation();

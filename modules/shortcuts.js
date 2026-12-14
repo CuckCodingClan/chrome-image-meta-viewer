@@ -36,6 +36,13 @@
   ];
 
   const SHIFT_AGNOSTIC_KEYS = new Set(["?", "/"]);
+  // Only moving through the list may auto-repeat while a key is held; every
+  // other action (download, open, copy, rescan, fullscreen, ...) runs once per press.
+  const REPEATABLE_ACTIONS = new Set(["nextImage", "prevImage", "pageDown", "pageUp", "firstImage", "lastImage"]);
+
+  function isRepeatableAction(action) {
+    return REPEATABLE_ACTIONS.has(action);
+  }
 
   function parseKeySpec(spec) {
     const parts = String(spec).split("+");
@@ -96,6 +103,8 @@
 
   globalScope.ImageMetaShortcuts = {
     SHORTCUTS,
+    REPEATABLE_ACTIONS,
+    isRepeatableAction,
     resolveShortcut,
     getHelpRows,
     formatKeySpec
