@@ -47,11 +47,52 @@ const imageMetaCache = globalThis.ImageMetaShared.createBoundedCache(512);
 const imageMetaInflight = new Map();
 const imageColorStatsCache = globalThis.ImageMetaShared.createBoundedCache(512);
 const imageColorStatsInflight = new Map();
+const imageAnalysisCache = globalThis.ImageMetaShared.createBoundedCache(128);
 const shared = globalThis.ImageMetaShared;
 const metadataQueue = shared.createTaskQueue(4);
 const colorAnalysisQueue = shared.createTaskQueue(2);
+// Keep a small byte-bounded hot-detail cache to avoid repeated extension IPC,
+// base64 serialization and metadata hydration when revisiting nearby images.
+const detailMetadataCache = new Map();
+const detailMetadataInflight = new Map();
+let detailMetadataCacheBytes = 0;
+const DETAIL_METADATA_CACHE_BYTES = 24 * 1024 * 1024;
 function requestImageMetadata(message, priority = false) {
-  return metadataQueue.run(() => chrome.runtime.sendMessage(message), priority);
+  const key = safeAbsoluteUrl(message.url);
+  const cached = detailMetadataCache.get(key);
+  if (cached && cached.expires > Date.now()) {
+    detailMetadataCache.delete(key);
+    detailMetadataCache.set(key, cached);
+    return Promise.resolve(message.includeDataUrl ? cached.meta : { ...cached.meta, imageDataUrl: "" });
+  }
+  if (cached) {
+    detailMetadataCache.delete(key);
+    detailMetadataCacheBytes -= cached.bytes;
+  }
+  const inflightKey = `${key}::${Boolean(message.includeDataUrl)}`;
+  if (detailMetadataInflight.has(inflightKey)) return detailMetadataInflight.get(inflightKey);
+  const request = metadataQueue.run(() => chrome.runtime.sendMessage(message), priority).then((meta) => {
+    if (message.includeDataUrl && meta?.fetchInfo?.ok === true && !meta.error &&
+        !/(?:^|,)\s*(?:no-store|no-cache)\b/i.test(String(meta.headers?.["cache-control"] || ""))) {
+      const bytes = JSON.stringify(meta).length * 2;
+      if (bytes <= DETAIL_METADATA_CACHE_BYTES) {
+        const previous = detailMetadataCache.get(key);
+        if (previous) { detailMetadataCache.delete(key); detailMetadataCacheBytes -= previous.bytes; }
+        detailMetadataCache.set(key, { meta, bytes, expires: Date.now() + 60000 });
+        detailMetadataCacheBytes += bytes;
+        while (detailMetadataCache.size > 32 || detailMetadataCacheBytes > DETAIL_METADATA_CACHE_BYTES) {
+          const oldest = detailMetadataCache.keys().next().value;
+          detailMetadataCacheBytes -= detailMetadataCache.get(oldest).bytes;
+          detailMetadataCache.delete(oldest);
+        }
+      }
+    }
+    return meta;
+  }).finally(() => {
+    if (detailMetadataInflight.get(inflightKey) === request) detailMetadataInflight.delete(inflightKey);
+  });
+  detailMetadataInflight.set(inflightKey, request);
+  return request;
 }
 const scopes = globalThis.ImageMetaScopes;
 const EMPTY_LIST_META = { date: "", copyright: "", fileType: "", width: 0, height: 0, fileSize: 0 };
@@ -936,13 +977,10 @@ function analyzePixelSourceData(data, width = 0, height = 0) {
   };
 }
 
-async function computeImageAnalysisFromSource(sourceUrl) {
+function computeImageAnalysisFromImage(img) {
   try {
-    const img = await loadAnalysisImage(sourceUrl);
     if (!img.naturalWidth || !img.naturalHeight) return null;
-
-    const maxEdge = 96;
-    const scale = Math.min(1, maxEdge / Math.max(img.naturalWidth, img.naturalHeight));
+    const scale = Math.min(1, 96 / Math.max(img.naturalWidth, img.naturalHeight));
     const w = Math.max(1, Math.round(img.naturalWidth * scale));
     const h = Math.max(1, Math.round(img.naturalHeight * scale));
     const canvas = document.createElement("canvas");
@@ -950,7 +988,6 @@ async function computeImageAnalysisFromSource(sourceUrl) {
     canvas.height = h;
     const ctx = canvas.getContext("2d", { willReadFrequently: true });
     if (!ctx) return null;
-
     ctx.drawImage(img, 0, 0, w, h);
     return analyzePixelSourceData(ctx.getImageData(0, 0, w, h).data, w, h);
   } catch {
@@ -958,15 +995,33 @@ async function computeImageAnalysisFromSource(sourceUrl) {
   }
 }
 
-function queueImageAnalysis(target, sourceUrl) {
+function queueImageAnalysis(target, previewImage, sourceUrl) {
   if (!target) return;
-  const sourceKey = safeAbsoluteUrl(sourceUrl) || String(sourceUrl || "");
+  const sourceKey = safeAbsoluteUrl(sourceUrl);
   target.dataset.analysisSource = sourceKey;
-  computeImageAnalysisFromSource(sourceUrl).then((analysis) => {
-    if (!target.isConnected) return;
-    if (target.dataset.analysisSource !== sourceKey) return;
+  const run = () => {
+    if (!target.isConnected || target.dataset.analysisSource !== sourceKey) return;
+    const cached = imageAnalysisCache.get(sourceKey);
+    let analysis = cached?.expires > Date.now() ? cached.analysis : null;
+    if (!analysis) {
+      // Reuse the already-decoded preview instead of allocating/loading a
+      // second full-resolution Image solely for a 96px analysis sample.
+      analysis = computeImageAnalysisFromImage(previewImage);
+      if (analysis) imageAnalysisCache.set(sourceKey, { analysis, expires: Date.now() + 60000 });
+    }
     renderImageAnalysisCard(target, analysis);
-  });
+  };
+  const schedule = () => {
+    if (window.requestIdleCallback) window.requestIdleCallback(run, { timeout: 250 });
+    else setTimeout(run, 0);
+  };
+  if (previewImage.complete && previewImage.naturalWidth > 0) schedule();
+  else {
+    previewImage.addEventListener("load", schedule, { once: true });
+    previewImage.addEventListener("error", () => {
+      if (target.isConnected) renderImageAnalysisCard(target, null);
+    }, { once: true });
+  }
 }
 
 function selectAdjacentImage(step) {
@@ -1581,7 +1636,7 @@ function carryCanvasFrame(previous, next) {
   try {
     next.width = previous.width;
     next.height = previous.height;
-    next.getContext("2d", { willReadFrequently: true })?.drawImage(previous, 0, 0);
+    next.getContext("2d", { willReadFrequently: false })?.drawImage(previous, 0, 0);
   } catch { /* A tainted/unavailable previous canvas must not block navigation. */ }
 }
 
@@ -1604,6 +1659,8 @@ function renderMetadata(img, meta) {
 
   const preview = document.createElement("img");
   preview.className = "imv-preview-source";
+  preview.dataset.imvSourceKey = img.src;
+  preview.dataset.imvNoCache = /(?:^|,)\s*(?:no-store|no-cache)\b/i.test(String(meta.headers?.["cache-control"] || "")) ? "1" : "0";
   preview.src = previewSrc;
   preview.alt = img.alt || "Image preview";
 
@@ -1733,7 +1790,7 @@ function renderMetadata(img, meta) {
 
   const analysisCard = createImageAnalysisCard();
   stack.appendChild(analysisCard.card);
-  queueImageAnalysis(analysisCard.body, previewSrc);
+  queueImageAnalysis(analysisCard.body, preview, img.src);
 
   const rawExifCard = createRawMetadataSection("Raw EXIF", exif);
   if (rawExifCard) stack.appendChild(rawExifCard);
@@ -1958,6 +2015,7 @@ function createImageRow(img, isSelected, preloadedListMeta = null, variantCount 
     }
   };
 
+  row.__imvAssignListMeta = assignListMeta;
   if (preloadedListMeta) {
     assignListMeta(preloadedListMeta);
   } else {
@@ -1997,21 +2055,33 @@ function renderList(images, selectedSrc, hydrate = true) {
   const visibleItems = visibleState.items;
   const selectedRowSrc = visibleState.selectedRowSrc;
   visibleListImages = visibleItems.map((x) => x.img);
-  listItemsEl.innerHTML = "";
+  const existingRows = new Map(Array.from(listItemsEl.children)
+    .filter((row) => row.dataset.srcAbs)
+    .map((row) => [row.dataset.srcAbs, row]));
+  const fragment = document.createDocumentFragment();
   if (!visibleItems.length) {
     visibleListImages = [];
     const empty = document.createElement("div");
     empty.className = "imv-empty-note";
     empty.textContent = listSearchQuery ? "No images match current filters and search." : "No images match current filters.";
-    listItemsEl.appendChild(empty);
+    fragment.appendChild(empty);
     // Still hydrate: metadata may reveal a matching type or search field.
   }
 
   for (const item of visibleItems) {
-    const isSelected = selectedRowSrc && safeAbsoluteUrl(item.img.src) === selectedRowSrc;
-    listItemsEl.appendChild(createImageRow(item.img, Boolean(isSelected), item.listMeta, item.variantCount || 1));
+    const src = safeAbsoluteUrl(item.img.src);
+    const isSelected = Boolean(selectedRowSrc && src === selectedRowSrc);
+    const row = existingRows.get(src) || createImageRow(item.img, isSelected, item.listMeta, item.variantCount || 1);
+    row.classList.toggle("imv-item-selected", isSelected);
+    row.__imvAssignListMeta?.(item.listMeta);
+    const variant = row.querySelector(".imv-variant-note");
+    const variantCount = item.variantCount || 1;
+    variant.textContent = variantCount > 1 ? `${variantCount} variants grouped` : "";
+    variant.style.display = variantCount > 1 ? "" : "none";
+    fragment.appendChild(row);
   }
 
+  listItemsEl.replaceChildren(fragment);
   if (!hydrate) return;
   const hydrationToken = ++listHydrationToken;
   const colorToken = ++listColorHydrationToken;

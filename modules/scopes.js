@@ -3,7 +3,6 @@
   let scopeTraceBrightness = 1.35;
   let scopeGuideBrightness = 1;
   let waveformShadowLift = 10;
-  const VECTORSCOPE_DENSITY_GAIN = 2;
   let lastHistogramNorm = null;
   let lastWaveformFrame = null;
   let lastVectorscopeFrame = null;
@@ -56,6 +55,38 @@
     if (!frameCtx) return null;
     frameCtx.drawImage(source, 0, 0);
     return frame;
+  }
+
+  const scopeFrameCache = new Map();
+  let scopeFrameCacheBytes = 0;
+  const SCOPE_FRAME_CACHE_BYTES = 32 * 1024 * 1024;
+  function scopeFrameKey(canvas, kind, ...settings) {
+    const source = canvas.dataset.imvSourceKey;
+    if (!source || source.length > 8192 || canvas.dataset.imvNoCache === "1") return "";
+    return JSON.stringify([source, kind, ...settings]);
+  }
+  function getScopeFrame(key) {
+    if (!key) return null;
+    const entry = scopeFrameCache.get(key);
+    if (!entry) return null;
+    scopeFrameCache.delete(key);
+    if (entry.expires <= Date.now()) { scopeFrameCacheBytes -= entry.bytes; return null; }
+    scopeFrameCache.set(key, entry);
+    return entry;
+  }
+  function storeScopeFrame(key, frame, backend) {
+    if (!key || !frame) return;
+    const bytes = frame.width * frame.height * 4;
+    if (bytes > SCOPE_FRAME_CACHE_BYTES) return;
+    const previous = scopeFrameCache.get(key);
+    if (previous) { scopeFrameCache.delete(key); scopeFrameCacheBytes -= previous.bytes; }
+    scopeFrameCache.set(key, { frame, backend, bytes, expires: Date.now() + 60000 });
+    scopeFrameCacheBytes += bytes;
+    while (scopeFrameCache.size > 32 || scopeFrameCacheBytes > SCOPE_FRAME_CACHE_BYTES) {
+      const oldest = scopeFrameCache.keys().next().value;
+      scopeFrameCacheBytes -= scopeFrameCache.get(oldest).bytes;
+      scopeFrameCache.delete(oldest);
+    }
   }
 
   function animateScopeImageBlend(canvasEl, ctx, fromFrame, toFrame, durationMs = SCOPE_TRANSITION_MS) {
@@ -171,33 +202,6 @@
     };
   }
 
-  function blurTrace3x3(src, width, height) {
-    const out = new Float32Array(src.length);
-    const kernel = [
-      1, 2, 1,
-      2, 4, 2,
-      1, 2, 1
-    ];
-    const kSum = 16;
-    const clamp = (v, min, max) => Math.max(min, Math.min(max, v));
-    for (let y = 0; y < height; y += 1) {
-      for (let x = 0; x < width; x += 1) {
-        let acc = 0;
-        let ki = 0;
-        for (let ky = -1; ky <= 1; ky += 1) {
-          for (let kx = -1; kx <= 1; kx += 1) {
-            const sx = clamp(x + kx, 0, width - 1);
-            const sy = clamp(y + ky, 0, height - 1);
-            acc += src[sy * width + sx] * kernel[ki];
-            ki += 1;
-          }
-        }
-        out[y * width + x] = acc / kSum;
-      }
-    }
-    return out;
-  }
-
   function drawHistogramSpline(ctx, width, height, points, style = {}) {
     if (!points || points.length < 2) return;
     const fillColor = style.fillColor || "rgba(127,184,255,0.22)";
@@ -257,7 +261,7 @@
     const height = Math.max(90, Math.round((canvasEl.clientHeight || 90) * fullscreenScale));
     canvasEl.width = width;
     canvasEl.height = height;
-    const ctx = canvasEl.getContext("2d", { willReadFrequently: true });
+    const ctx = canvasEl.getContext("2d", { willReadFrequently: false });
     if (!ctx) {
       if (noteEl) noteEl.textContent = "Histogram unavailable.";
       return;
@@ -456,13 +460,23 @@
 
     canvasEl.width = width;
     canvasEl.height = height;
-    const ctx = canvasEl.getContext("2d", { willReadFrequently: true });
+    const ctx = canvasEl.getContext("2d", { willReadFrequently: false });
     if (!ctx) {
       if (noteEl) noteEl.textContent = "Waveform unavailable.";
       return;
     }
     const scopeBg = getScopeBackgroundColor();
     cancelScopeBlendAnimation(canvasEl);
+    const cacheKey = scopeFrameKey(canvasEl, "waveform", sampleW, sampleH, width, height,
+      traceBrightness, guideBrightness, scopeBg, renderScale);
+    const cached = getScopeFrame(cacheKey);
+    if (cached) {
+      canvasEl.dataset.imvTraceBackend = cached.backend;
+      ctx.drawImage(cached.frame, 0, 0);
+      if (animate && previousFrame) animateScopeImageBlend(canvasEl, ctx, previousFrame, cached.frame);
+      lastWaveformFrame = cached.frame;
+      return;
+    }
     ctx.fillStyle = scopeBg;
     ctx.fillRect(0, 0, width, height);
     const major = [100, 75, 50, 25, 0];
@@ -506,6 +520,15 @@
     };
 
     const drawAnalogConnectors = () => {
+      let gpuTrace = null;
+      try {
+        gpuTrace = global.ImageMetaScopeGpu?.renderWaveformTrace?.(
+          pixelData, sampleW, sampleH,
+          { width, height, plotLeft, plotWidth, traceBrightness, renderScale }
+        );
+      } catch { /* Preserve the complete CPU path on driver/context errors. */ }
+      canvasEl.dataset.imvTraceBackend = gpuTrace ? "webgl" : "canvas2d";
+      if (gpuTrace) { ctx.drawImage(gpuTrace, 0, 0); return; }
       // Keep waveform traces at a fixed full value so vertical position no longer changes trace brightness.
       const maxRows = 90;
       const maxCols = 900;
@@ -523,6 +546,19 @@
         return (0.2126 * pixelData[sidx] + 0.7152 * pixelData[sidx + 1] + 0.0722 * pixelData[sidx + 2]);
       };
       const lowPassMix = 0.5;
+      // All nine taps lie on the same regular sampling lattice (with clamped
+      // edge taps). Cache doubles, not Float32: retain the original luma math
+      // exactly while reading/converting each source pixel only once.
+      const columns = Math.ceil(sampleW / xStep);
+      const rows = Math.ceil(sampleH / rowStep);
+      const stride = columns + 4;
+      const luma = new Float64Array((rows + 4) * stride);
+      for (let gy = -2; gy < rows + 2; gy += 1) {
+        const offset = (gy + 2) * stride;
+        for (let gx = -2; gx < columns + 2; gx += 1) {
+          luma[offset + gx + 2] = getPixelLuma(gx * xStep, gy * rowStep);
+        }
+      }
 
       for (let y = 0; y < sampleH; y += rowStep) {
         let hasPrev = false;
@@ -536,16 +572,17 @@
           const r = pixelData[idx];
           const g = pixelData[idx + 1];
           const b = pixelData[idx + 2];
-          const baseLum = getPixelLuma(x, y);
+          const li = (y / rowStep + 2) * stride + x / xStep + 2;
+          const baseLum = luma[li];
           const blurLum = (
-            getPixelLuma(x - (xStep * 2), y) +
-            getPixelLuma(x - xStep, y) +
-            getPixelLuma(x + xStep, y) +
-            getPixelLuma(x + (xStep * 2), y) +
-            getPixelLuma(x, y - (rowStep * 2)) +
-            getPixelLuma(x, y - rowStep) +
-            getPixelLuma(x, y + rowStep) +
-            getPixelLuma(x, y + (rowStep * 2)) +
+            luma[li - 2] +
+            luma[li - 1] +
+            luma[li + 1] +
+            luma[li + 2] +
+            luma[li - 2 * stride] +
+            luma[li - stride] +
+            luma[li + stride] +
+            luma[li + 2 * stride] +
             baseLum
           ) / 9;
           const lum = Math.max(0, Math.min(255, baseLum * (1 - lowPassMix) + blurLum * lowPassMix));
@@ -586,6 +623,7 @@
       animateScopeImageBlend(canvasEl, ctx, previousFrame, nextFrame);
     }
     lastWaveformFrame = nextFrame;
+    storeScopeFrame(cacheKey, nextFrame, canvasEl.dataset.imvTraceBackend);
   }
 
   function drawVectorscopeFromPixels(
@@ -598,7 +636,6 @@
     graticuleBrightness = 1,
     animate = false
   ) {
-    const traceBoost = 1.35;
     const fullscreenBoost = getFullscreenRenderScale(canvasEl, 1.5);
     const renderScale = 1.6 * fullscreenBoost;
     const uiScale = Math.max(1, Math.min(4, fullscreenBoost));
@@ -614,17 +651,24 @@
 
     canvasEl.width = width;
     canvasEl.height = height;
-    const ctx = canvasEl.getContext("2d", { willReadFrequently: true });
+    const ctx = canvasEl.getContext("2d", { willReadFrequently: false });
     if (!ctx) {
       if (noteEl) noteEl.textContent = "Vectorscope unavailable.";
       return;
     }
     const scopeBg = getScopeBackgroundColor();
     cancelScopeBlendAnimation(canvasEl);
+    const cacheKey = scopeFrameKey(canvasEl, "vectorscope", sampleW, sampleH, width, height,
+      traceBrightness, graticuleBrightness, scopeBg, renderScale);
+    const cached = getScopeFrame(cacheKey);
+    if (cached) {
+      canvasEl.dataset.imvTraceBackend = cached.backend;
+      ctx.drawImage(cached.frame, 0, 0);
+      if (animate && previousFrame) animateScopeImageBlend(canvasEl, ctx, previousFrame, cached.frame);
+      lastVectorscopeFrame = cached.frame;
+      return;
+    }
 
-    const density = new Float32Array(width * height);
-    const cbOffsetSum = new Float32Array(width * height);
-    const crOffsetSum = new Float32Array(width * height);
     const edgePadding = 12;
     const xMin = edgePadding;
     const xMax = width - 1 - edgePadding;
@@ -660,94 +704,9 @@
       const clamp255 = (v) => Math.max(0, Math.min(255, Math.round(v)));
       return [clamp255(r), clamp255(g), clamp255(b)];
     };
-    for (let i = 0; i < pixelData.length; i += 4) {
-      const r = pixelData[i];
-      const g = pixelData[i + 1];
-      const b = pixelData[i + 2];
-      const cb = 128 - 0.114572 * r - 0.385428 * g + 0.5 * b;
-      const cr = 128 + 0.5 * r - 0.454153 * g - 0.045847 * b;
-      const { x, y } = toScopeXY(cb, cr);
-      const x0 = Math.floor(x);
-      const y0 = Math.floor(y);
-      const x1 = Math.min(width - 1, x0 + 1);
-      const y1 = Math.min(height - 1, y0 + 1);
-      const wx = x - x0;
-      const wy = y - y0;
-      const w00 = (1 - wx) * (1 - wy);
-      const w10 = wx * (1 - wy);
-      const w01 = (1 - wx) * wy;
-      const w11 = wx * wy;
-      const cbOff = cb - 128;
-      const crOff = cr - 128;
-      const splat = (sx, sy, w) => {
-        if (w <= 0) return;
-        const di = sy * width + sx;
-        density[di] += w;
-        cbOffsetSum[di] += cbOff * w;
-        crOffsetSum[di] += crOff * w;
-      };
-      splat(x0, y0, w00);
-      splat(x1, y0, w10);
-      splat(x0, y1, w01);
-      splat(x1, y1, w11);
-    }
-
-    const currentTrace = new Float32Array(width * height);
-    let maxDensity = 1;
-    for (let i = 0; i < density.length; i += 1) {
-      if (density[i] > maxDensity) maxDensity = density[i];
-    }
-    for (let i = 0; i < density.length; i += 1) {
-      currentTrace[i] = density[i] > 0 ? Math.sqrt(density[i] / maxDensity) : 0;
-    }
-
-    const mixedTrace = blurTrace3x3(blurTrace3x3(currentTrace, width, height), width, height);
-
-    const colorLen = width * height * 3;
-    const nextColor = new Uint8ClampedArray(colorLen);
     const maxChromaDistance = 127;
-    for (let i = 0; i < density.length; i += 1) {
-      const p = i * 3;
-      const hits = density[i];
-      if (!hits) {
-        continue;
-      }
-      const cbOff = cbOffsetSum[i] / hits;
-      const crOff = crOffsetSum[i] / hits;
-      const chroma = Math.sqrt(cbOff * cbOff + crOff * crOff);
-      const sat = Math.max(0, Math.min(1, chroma / maxChromaDistance));
-      if (sat <= 1e-6) {
-        nextColor[p] = 255;
-        nextColor[p + 1] = 255;
-        nextColor[p + 2] = 255;
-        continue;
-      }
-      const nCb = (cbOff / chroma) * maxChromaDistance;
-      const nCr = (crOff / chroma) * maxChromaDistance;
-      const [hR, hG, hB] = chromaToHueRgb255(nCb, nCr);
-      const satMix = Math.pow(sat, 0.9);
-      nextColor[p] = Math.round(255 * (1 - satMix) + hR * satMix);
-      nextColor[p + 1] = Math.round(255 * (1 - satMix) + hG * satMix);
-      nextColor[p + 2] = Math.round(255 * (1 - satMix) + hB * satMix);
-    }
-
     ctx.fillStyle = scopeBg;
     ctx.fillRect(0, 0, width, height);
-
-    const img = ctx.createImageData(width, height);
-    const densityGain = VECTORSCOPE_DENSITY_GAIN;
-    for (let i = 0; i < mixedTrace.length; i += 1) {
-      const value = mixedTrace[i];
-      if (!value) continue;
-      const adjusted = Math.pow(value, 1 / densityGain);
-      const alpha = Math.min(255, Math.max(24, Math.round(adjusted * 255 * traceBoost * traceBrightness)));
-      const p = i * 4;
-      const c = i * 3;
-      img.data[p] = nextColor[c];
-      img.data[p + 1] = nextColor[c + 1];
-      img.data[p + 2] = nextColor[c + 2];
-      img.data[p + 3] = alpha;
-    }
 
     const drawVectorscopeConnectors = () => {
       // Lines-only vectorscope: segment color is derived from each segment's own chroma.
@@ -806,7 +765,19 @@
         }
       }
     };
-    drawVectorscopeConnectors();
+    // The backend returns null when WebGL is unavailable or loses its context.
+    let gpuTrace = null;
+    try {
+      gpuTrace = global.ImageMetaScopeGpu?.renderVectorscopeTrace?.(
+        pixelData, sampleW, sampleH,
+        { width, height, xMin, xMax, yMin, yMax, traceBrightness, uiScale }
+      );
+    } catch {
+      // Driver/backend failures must never suppress the CPU trace or guides.
+    }
+    canvasEl.dataset.imvTraceBackend = gpuTrace ? "webgl" : "canvas2d";
+    if (gpuTrace) ctx.drawImage(gpuTrace, 0, 0);
+    else drawVectorscopeConnectors();
 
     const guideAlpha = Math.min(0.4, Math.max(0.02, 0.12 * graticuleBrightness));
     ctx.strokeStyle = `rgba(154,166,178,${guideAlpha})`;
@@ -856,6 +827,7 @@
 
     const nextFrame = copyScopeFrame(canvasEl);
     lastVectorscopeFrame = nextFrame;
+    storeScopeFrame(cacheKey, nextFrame, canvasEl.dataset.imvTraceBackend);
     if (animate && previousFrame) animateScopeImageBlend(canvasEl, ctx, previousFrame, nextFrame);
   }
 
@@ -915,6 +887,8 @@
     deferInitialRender = false
   ) {
     const buttons = Array.from(controlsEl.querySelectorAll(".imv-scope-btn[data-scope]"));
+    scopeCanvas.dataset.imvSourceKey = previewImage.dataset?.imvSourceKey || previewImage.src || "";
+    scopeCanvas.dataset.imvNoCache = previewImage.dataset?.imvNoCache || "0";
     let activeScope = selectedScopeType;
     let sample = null;
     let sampleQuality = "none";

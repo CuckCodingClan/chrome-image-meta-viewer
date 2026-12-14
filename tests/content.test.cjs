@@ -91,3 +91,51 @@ test('new canvas keeps previous scope pixels while the next preview decodes',()=
  assert.equal(result.width,640);assert.equal(result.height,240);assert.equal(result.copied,true);
  assert.doesNotThrow(()=>run(`carryCanvasFrame(null,{}); carryCanvasFrame({width:1,height:1},{getContext(){throw Error('unavailable')}})`));
 });
+
+test('image analysis reuses decoded preview and caches summaries, not full image data',()=>{
+ const run=setup({window:{location:{href:'https://example.test/'},requestIdleCallback(fn){fn()}},Image:class{constructor(){throw Error('duplicate decode')}}});
+ run(`var computations=0;var rendered=[];var preview={complete:true,naturalWidth:3840,naturalHeight:2561};var target={isConnected:true,dataset:{}};
+ computeImageAnalysisFromImage=(image)=>{if(image!==preview)throw Error('wrong source');computations++;return {brightness:42}};
+ renderImageAnalysisCard=(target,analysis)=>rendered.push(analysis);
+ queueImageAnalysis(target,preview,'https://example.test/a.jpg');
+ queueImageAnalysis(target,preview,'https://example.test/a.jpg');`);
+ assert.equal(run('computations'),1);assert.equal(run('rendered.length'),2);assert.equal(run('imageAnalysisCache.size'),1);
+ run(`imageAnalysisCache.get('https://example.test/a.jpg').expires=0;queueImageAnalysis(target,preview,'https://example.test/a.jpg')`);
+ assert.equal(run('computations'),2);
+});
+test('idle analysis does not process a detached image panel',()=>{
+ let idle;
+ const run=setup({window:{location:{href:'https://example.test/'},requestIdleCallback(fn){idle=fn}}});
+ run(`var computations=0;var target={isConnected:true,dataset:{}};computeImageAnalysisFromImage=()=>{computations++};queueImageAnalysis(target,{complete:true,naturalWidth:200},'https://example.test/a.jpg');target.isConnected=false;`);
+ idle();assert.equal(run('computations'),0);
+});
+
+test('hot detail responses deduplicate IPC and omit inline data for list requests',async()=>{
+ let calls=0;
+ const run=setup({chrome:{runtime:{onMessage:{addListener(){}},sendMessage:async()=>{calls++;return {fetchInfo:{ok:true},imageInfo:{width:4000},imageDataUrl:'data:image/png;base64,AAA'}}}}});
+ await run(`Promise.all([requestImageMetadata({url:'https://example.test/a.jpg',includeDataUrl:true}),requestImageMetadata({url:'https://example.test/a.jpg',includeDataUrl:true})])`);
+ const list=await run(`requestImageMetadata({url:'https://example.test/a.jpg'})`);
+ const detail=await run(`requestImageMetadata({url:'https://example.test/a.jpg',includeDataUrl:true})`);
+ assert.equal(calls,1);assert.equal(list.imageDataUrl,'');assert.ok(detail.imageDataUrl.startsWith('data:'));
+ run(`detailMetadataCache.get('https://example.test/a.jpg').expires=0`);
+ await run(`requestImageMetadata({url:'https://example.test/a.jpg',includeDataUrl:true})`);
+ assert.equal(calls,2);
+});
+test('hot-detail cache evicts by bytes and never caches failed fetches',async()=>{
+ let calls=0;
+ const run=setup({chrome:{runtime:{onMessage:{addListener(){}},sendMessage:async(msg)=>{calls++;return msg.url.endsWith('error')?{fetchInfo:{ok:false}}:{fetchInfo:{ok:true},imageDataUrl:'x'.repeat(1000000)}}}}});
+ await run(`(async()=>{for(let i=0;i<14;i++)await requestImageMetadata({url:'https://example.test/'+i,includeDataUrl:true})})()`);
+ assert.ok(run('detailMetadataCacheBytes <= DETAIL_METADATA_CACHE_BYTES'));
+ assert.ok(run('detailMetadataCache.size < 14'));
+ assert.equal(run(`detailMetadataCache.has('https://example.test/0')`),false);
+ await run(`requestImageMetadata({url:'https://example.test/error',includeDataUrl:true})`);
+ assert.equal(run(`detailMetadataCache.has('https://example.test/error')`),false);
+});
+
+test('hot-detail response cache honors no-store and no-cache',async()=>{
+ let calls=0;
+ const run=setup({chrome:{runtime:{onMessage:{addListener(){}},sendMessage:async()=>{calls++;return {fetchInfo:{ok:true},headers:{'cache-control':'private, no-store'},imageDataUrl:'data:image/png;base64,AAA'}}}}});
+ await run(`requestImageMetadata({url:'https://example.test/private.jpg',includeDataUrl:true})`);
+ await run(`requestImageMetadata({url:'https://example.test/private.jpg',includeDataUrl:true})`);
+ assert.equal(calls,2);assert.equal(run('detailMetadataCache.size'),0);
+});

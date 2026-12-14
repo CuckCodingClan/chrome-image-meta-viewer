@@ -1,10 +1,15 @@
 {
   "manifest_version": 3,
   "name": "Image Metadata Viewer",
-  "version": "2026.11.2.3",
+  "version": "2026.11.2.4",
   "description": "View basic metadata and EXIF for images on a page.",
-  "permissions": ["contextMenus", "downloads"],
-  "host_permissions": ["<all_urls>"],
+  "permissions": [
+    "contextMenus",
+    "downloads"
+  ],
+  "host_permissions": [
+    "<all_urls>"
+  ],
   "action": {
     "default_title": "Image Metadata Viewer"
   },
@@ -14,16 +19,32 @@
   },
   "content_scripts": [
     {
-      "matches": ["<all_urls>"],
-      "css": ["content.css", "css/scopes.css"],
-      "js": ["modules/shared.js", "modules/scanner.js", "modules/scopes.js", "modules/preview-modes.js", "content.js"],
+      "matches": [
+        "<all_urls>"
+      ],
+      "css": [
+        "content.css",
+        "css/scopes.css"
+      ],
+      "js": [
+        "modules/shared.js",
+        "modules/scanner.js",
+        "modules/scope-gpu.js",
+        "modules/scopes.js",
+        "modules/preview-modes.js",
+        "content.js"
+      ],
       "run_at": "document_idle"
     }
   ],
   "web_accessible_resources": [
     {
-      "resources": ["icons/*.svg"],
-      "matches": ["<all_urls>"]
+      "resources": [
+        "icons/*.svg"
+      ],
+      "matches": [
+        "<all_urls>"
+      ]
     }
   ],
   "icons": {

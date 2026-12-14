@@ -2,6 +2,8 @@
   let selectedPreviewMode = "normal";
   let selectedPeakingColor = "yellow";
 
+  const readbackCanvases = new WeakMap();
+
   const PREVIEW_MODES = ["normal", "falseColor", "peaking", "alpha"];
   const PREVIEW_PEAKING_COLORS = {
     yellow: { label: "Yellow", rgb: [255, 220, 20] },
@@ -81,14 +83,26 @@
     canvasEl.width = w;
     canvasEl.height = h;
 
-    const ctx = canvasEl.getContext("2d", { willReadFrequently: true });
+    const ctx = canvasEl.getContext("2d", { willReadFrequently: false });
     if (!ctx) return false;
     ctx.clearRect(0, 0, w, h);
-    ctx.drawImage(sourceImg, 0, 0, w, h);
-
-    if (mode === "normal") return true;
-
-    const img = ctx.getImageData(0, 0, w, h);
+    if (mode === "normal") {
+      ctx.drawImage(sourceImg, 0, 0, w, h);
+      return true;
+    }
+    // Keep the visible canvas GPU-friendly. Pixel filters use a separate,
+    // reusable readback surface so normal previews never force CPU rendering.
+    let readback = readbackCanvases.get(canvasEl);
+    if (!readback) {
+      readback = document.createElement("canvas");
+      readbackCanvases.set(canvasEl, readback);
+    }
+    readback.width = w;
+    readback.height = h;
+    const readCtx = readback.getContext("2d", { willReadFrequently: true });
+    if (!readCtx) return false;
+    readCtx.drawImage(sourceImg, 0, 0, w, h);
+    const img = readCtx.getImageData(0, 0, w, h);
     const data = img.data;
     if (mode === "falseColor") {
       for (let i = 0; i < data.length; i += 4) {

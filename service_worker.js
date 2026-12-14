@@ -373,6 +373,88 @@ function buildZip(entries) {
   return out;
 }
 
+// Short-lived worker-local LRU. Account for UTF-16 keys/JSON/base64 as well
+// as original bytes; this is a retained-payload budget, not a JS heap guarantee.
+// Never retain >12 MiB bodies or failure responses. Partition
+// by document/tab so authenticated or blob results do not leak across callers.
+const METADATA_CACHE_BYTES = 32 * 1024 * 1024;
+const METADATA_CACHE_ENTRIES = 128;
+const METADATA_CACHE_TTL = 60 * 1000;
+const metadataCache = new Map();
+const metadataInflight = new Map();
+let metadataCacheBytes = 0;
+function removeMetadataEntry(key) {
+  const entry = metadataCache.get(key);
+  if (entry) metadataCacheBytes -= entry.size;
+  metadataCache.delete(key);
+}
+function trimMetadataCache() {
+  while (metadataCacheBytes > METADATA_CACHE_BYTES || metadataCache.size > METADATA_CACHE_ENTRIES) {
+    removeMetadataEntry(metadataCache.keys().next().value);
+  }
+}
+async function loadMetadata(url) {
+  const { res, buf } = await fetchBytes(url);
+  const headers = headersToObject(res.headers);
+  const fetchInfo = {
+    ok: res.ok, status: res.status,
+    contentType: headers['content-type'] || '',
+    contentLength: headers['content-length'] || '',
+    lastModified: headers['last-modified'] || ''
+  };
+  const exif = await parseExifFromArrayBuffer(buf);
+  const imageInfo = parseImageInfo(buf, fetchInfo.contentType);
+  return { json: JSON.stringify({ url, headers, fetchInfo, exif, imageInfo }),
+    // Larger images can reuse parsed metadata, but never keep their source bytes.
+    buf: buf.byteLength <= MAX_INLINE_IMAGE_BYTES ? buf : null, contentType: String(fetchInfo.contentType).toLowerCase(),
+    cacheable: res.ok && !exif?._error && !/(?:no-store|no-cache)/i.test(headers['cache-control'] || '') };
+}
+async function getMetadata(url, includeDataUrl, sender) {
+  const scope = JSON.stringify([sender?.tab?.id ?? null, sender?.documentId ?? sender?.origin ?? sender?.url ?? '']);
+  // Do not retain giant data-URL keys (or their corresponding pending requests).
+  const key = typeof url === 'string' && url.length <= 16384 ? `${scope}:${url}` : null;
+  let entry = key && metadataCache.get(key);
+  if (entry && entry.expires <= Date.now()) { removeMetadataEntry(key); entry = null; }
+  if (entry) {
+    metadataCache.delete(key); metadataCache.set(key, entry);
+  } else {
+    let pending = key && metadataInflight.get(key);
+    if (!pending) {
+      pending = loadMetadata(url).then(result => {
+        const size = (key?.length || 0) * 2 + result.json.length * 2 + (result.buf?.byteLength || 0);
+        const value = { ...result, size, expires: Date.now() + METADATA_CACHE_TTL, dataUrl: '' };
+        if (key && result.cacheable && size <= METADATA_CACHE_BYTES) {
+          removeMetadataEntry(key);
+          metadataCache.set(key, value); metadataCacheBytes += size; trimMetadataCache();
+        }
+        return value;
+      });
+      if (key && metadataInflight.size < 32) {
+        metadataInflight.set(key, pending);
+        // Attach cleanup on both outcomes without leaving a rejected finally promise.
+        const cleanup = () => { if (metadataInflight.get(key) === pending) metadataInflight.delete(key); };
+        pending.then(cleanup, cleanup);
+      }
+    }
+    entry = await pending;
+  }
+  const response = JSON.parse(entry.json);
+  response.imageDataUrl = '';
+  if (includeDataUrl && entry.buf && response.fetchInfo.ok && entry.contentType.startsWith('image/') &&
+      entry.buf.byteLength > 0 && entry.buf.byteLength <= MAX_INLINE_IMAGE_BYTES) {
+    if (!entry.dataUrl) {
+      entry.dataUrl = `data:${entry.contentType};base64,${arrayBufferToBase64(entry.buf)}`;
+      if (key && metadataCache.get(key) === entry) {
+        entry.size += entry.dataUrl.length * 2;
+        metadataCacheBytes += entry.dataUrl.length * 2;
+        trimMetadataCache();
+      }
+    }
+    response.imageDataUrl = entry.dataUrl;
+  }
+  return response;
+}
+
 chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   if (!["GET_IMAGE_METADATA", "DOWNLOAD_IMAGES_ZIP"].includes(msg?.type)) return false;
   (async () => {
@@ -381,40 +463,11 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
       const url = msg.url;
       const includeDataUrl = Boolean(msg.includeDataUrl);
 
-      // GET already includes authoritative headers; avoid a serial HEAD request.
-      let headerObj = {};
-
-      let exif = {};
-      let imageInfo = {};
-      let fetchInfo = {};
-      let imageDataUrl = "";
       try {
-        const { res, buf } = await fetchBytes(url);
-        headerObj = headersToObject(res.headers);
-        fetchInfo = {
-          ok: res.ok,
-          status: res.status,
-          contentType: res.headers.get("content-type") || headerObj["content-type"] || "",
-          contentLength: res.headers.get("content-length") || headerObj["content-length"] || "",
-          lastModified: res.headers.get("last-modified") || headerObj["last-modified"] || ""
-        };
-        exif = await parseExifFromArrayBuffer(buf);
-        imageInfo = parseImageInfo(buf, fetchInfo.contentType);
-        const contentType = String(fetchInfo.contentType || "").toLowerCase();
-        if (
-          includeDataUrl &&
-          res.ok &&
-          contentType.startsWith("image/") &&
-          buf.byteLength > 0 &&
-          buf.byteLength <= MAX_INLINE_IMAGE_BYTES
-        ) {
-          imageDataUrl = `data:${contentType};base64,${arrayBufferToBase64(buf)}`;
-        }
+        sendResponse(await getMetadata(url, includeDataUrl, _sender));
       } catch (e) {
-        fetchInfo = { error: String(e) };
+        sendResponse({ url, headers: {}, fetchInfo: { error: String(e) }, exif: {}, imageInfo: {}, imageDataUrl: '' });
       }
-
-      sendResponse({ url, headers: headerObj, fetchInfo, exif, imageInfo, imageDataUrl });
       return;
     }
 

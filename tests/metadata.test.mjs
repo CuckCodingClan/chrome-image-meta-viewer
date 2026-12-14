@@ -2,6 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import vm from 'node:vm';
+import { performance } from 'node:perf_hooks';
+import { parseImageInfo } from '../modules/image-parsers/index.js';
 import { extractExif } from '../modules/exif.js';
 import { parseAvifHeifInfo } from '../modules/image-parsers/avif-heif.js';
 import { parseWebpInfo } from '../modules/image-parsers/webp.js';
@@ -50,12 +52,14 @@ test('lossless WebP alpha hint is reported', () => {
   bytes.write('VP8L',12); bytes.writeUInt32LE(5,16); bytes[20]=0x2f; bytes.writeUInt32LE(0x10000000,21);
   assert.equal(parseWebpInfo(new DataView(ab(bytes))).alpha, 'Yes');
 });
-async function worker(fetchImpl) {
+async function worker(fetchImpl, stats = {}) {
   const source = (await readFile(new URL('../service_worker.js', import.meta.url), 'utf8')).replace(/^import .*;\r?\n/gm, '');
   let listener;
   const event = { addListener() {} };
   const ctx = vm.createContext({ TextEncoder, Uint8Array, Uint32Array, ArrayBuffer, DataView, URL, AbortController,
-    setTimeout, clearTimeout, btoa, console, extractExif, parseImageInfo: () => ({}), fetch: fetchImpl,
+    setTimeout, clearTimeout, btoa, console,
+    extractExif: buf => { stats.exif = (stats.exif || 0) + 1; return extractExif(buf); },
+    parseImageInfo: (buf, type) => { stats.parse = (stats.parse || 0) + 1; return parseImageInfo(buf, type); }, fetch: fetchImpl,
     chrome: { runtime: { onInstalled:event, onStartup:event, onMessage: { addListener(fn) {listener=fn;} } },
       contextMenus:{onClicked:event}, action:{onClicked:event} } });
   vm.runInContext(source, ctx);
@@ -149,4 +153,140 @@ test('ZIP summary bytes can push otherwise fitting image data over aggregate cap
     images:[{src:'https://example.test/a.png'}]}, {}, resolve));
   assert.match(result.error, /16 MiB total archive limit/);
   assert.equal(downloads, 0);
+});
+
+const metadata = (listener, url = 'https://example.test/cache.png', includeDataUrl = false, sender = {}) =>
+  new Promise(resolve => listener({type:'GET_IMAGE_METADATA', url, includeDataUrl}, sender, resolve));
+const pngResponse = (bytes = new Uint8Array([137,80,78,71,13,10,26,10])) =>
+  new Response(bytes, {headers:{'content-type':'image/png'}});
+
+test('metadata list/detail/color reuse bytes and parsing, without leaking inline payloads or mutations', async () => {
+  let calls = 0; const stats = {};
+  const {listener, ctx} = await worker(async () => { calls++; return pngResponse(); }, stats);
+  const list = await metadata(listener);
+  assert.equal(list.imageDataUrl, '');
+  const detail = await metadata(listener, undefined, true);
+  assert.match(detail.imageDataUrl, /^data:image\/png;base64,/);
+  detail.headers['content-type'] = 'changed';
+  const color = await metadata(listener, undefined, true);
+  const again = await metadata(listener);
+  assert.equal(color.imageDataUrl, detail.imageDataUrl);
+  assert.equal(again.imageDataUrl, '');
+  assert.equal(again.headers['content-type'], 'image/png');
+  assert.equal(calls, 1); assert.equal(stats.parse, 1); assert.equal(stats.exif, 1);
+  assert.ok(vm.runInContext('metadataCacheBytes <= METADATA_CACHE_BYTES', ctx));
+  await metadata(listener, undefined, false, {tab:{id:99}, documentId:'other'});
+  assert.equal(calls, 2);
+});
+
+test('mixed inline callers coalesce in-flight fetches and errors clear the pending slot', async () => {
+  let calls = 0, release;
+  const {listener, ctx} = await worker(async () => {
+    calls++; await new Promise(resolve => {release = resolve;});
+    if (calls === 1) throw new Error('temporary');
+    return pngResponse();
+  });
+  const a = metadata(listener), b = metadata(listener, undefined, true);
+  assert.equal(calls, 1); release();
+  const failures = await Promise.all([a,b]);
+  assert.match(failures[0].fetchInfo.error, /temporary/);
+  assert.match(failures[1].fetchInfo.error, /temporary/);
+  assert.equal(vm.runInContext('metadataInflight.size + metadataCache.size', ctx), 0);
+  const c = metadata(listener), d = metadata(listener, undefined, true);
+  assert.equal(calls, 2); release();
+  const [list, detail] = await Promise.all([c,d]);
+  assert.equal(list.imageDataUrl, ''); assert.ok(detail.imageDataUrl);
+  assert.equal(vm.runInContext('metadataInflight.size', ctx), 0);
+});
+
+test('HTTP failures, no-store/no-cache, parser errors and unsupported schemes are never cached', async () => {
+  let calls = 0;
+  const {listener, ctx} = await worker(async url => {
+    calls++;
+    if (url.includes('http-error')) return new Response('oops', {status:503});
+    return new Response('abc', {headers:{'cache-control':url.includes('no-store') ? 'private, no-store' : 'no-cache'}});
+  });
+  for (const kind of ['http-error','no-store','no-cache']) {
+    await metadata(listener, `https://example.test/${kind}`);
+    await metadata(listener, `https://example.test/${kind}`);
+  }
+  assert.equal(calls, 6);
+  const bad = await metadata(listener, 'file:///secret');
+  assert.match(bad.fetchInfo.error, /protocol/); assert.equal(calls, 6);
+  ctx.fetch = async () => { calls++; return pngResponse(); };
+  ctx.extractExif = () => {throw new Error('parser error');};
+  await metadata(listener); await metadata(listener);
+  assert.equal(calls, 8); assert.equal(vm.runInContext('metadataCache.size', ctx), 0);
+});
+
+test('LRU count, TTL, byte eviction, inline accounting and oversized bodies remain bounded', async () => {
+  let calls = 0;
+  const {listener, ctx} = await worker(async () => { calls++; return pngResponse(); });
+  for (let i = 0; i < 129; i++) await metadata(listener, `https://example.test/${i}`);
+  assert.equal(vm.runInContext('metadataCache.size',ctx), 128);
+  await metadata(listener, 'https://example.test/1'); // touch LRU
+  await metadata(listener, 'https://example.test/129');
+  await metadata(listener, 'https://example.test/1'); assert.equal(calls, 130);
+  await metadata(listener, 'https://example.test/0'); assert.equal(calls, 131);
+  vm.runInContext('for (const entry of metadataCache.values()) entry.expires = 0;',ctx);
+  await metadata(listener, 'https://example.test/0'); assert.equal(calls, 132);
+  vm.runInContext('metadataCache.clear(); metadataCacheBytes = 0;',ctx);
+  ctx.fetch = async () => {calls++; return pngResponse(new Uint8Array(8*1024*1024));};
+  for (let i = 0; i < 5; i++) await metadata(listener, `https://example.test/big${i}`);
+  assert.equal(vm.runInContext('metadataCache.size',ctx), 3);
+  await metadata(listener, 'https://example.test/big4', true);
+  assert.ok(vm.runInContext('metadataCacheBytes <= METADATA_CACHE_BYTES',ctx));
+  assert.equal(vm.runInContext('metadataCache.size',ctx), 1);
+  ctx.fetch = async () => {calls++; return pngResponse(new Uint8Array(13*1024*1024));};
+  const before = calls;
+  const huge = await metadata(listener, 'https://example.test/huge', true);
+  await metadata(listener, 'https://example.test/huge');
+  assert.equal(huge.imageDataUrl, ''); assert.equal(calls-before, 1);
+  assert.equal(vm.runInContext('[...metadataCache.values()].at(-1).buf',ctx), null);
+});
+
+test('pending map and giant URL retention are bounded', async () => {
+  const releases = [];
+  const {listener, ctx} = await worker(async () => {
+    await new Promise(resolve => releases.push(resolve)); return pngResponse();
+  });
+  const requests = Array.from({length:40}, (_, i) => metadata(listener, `https://example.test/pending${i}`));
+  assert.equal(vm.runInContext('metadataInflight.size',ctx), 32);
+  for (const release of releases) release();
+  await Promise.all(requests);
+  assert.equal(vm.runInContext('metadataInflight.size',ctx), 0);
+  let calls = 0;
+  ctx.fetch = async () => { calls++; return pngResponse(); };
+  const giantUrl = `data:image/png;base64,${'A'.repeat(17000)}`;
+  await metadata(listener, giantUrl); await metadata(listener, giantUrl);
+  assert.equal(calls, 2);
+  assert.ok(vm.runInContext('[...metadataCache.keys()].every(key => key.length < 17000)',ctx));
+});
+
+test('synthetic benchmark: repeated real handler list/detail/color navigation', async t => {
+  // Synthetic PNG + deterministic 2ms transport delay, NOT a real-network/browser benchmark.
+  const bytes = new Uint8Array(64*1024);
+  bytes.set([137,80,78,71,13,10,26,10]);
+  const run = async cold => {
+    let fetches = 0; const stats = {};
+    const {listener, ctx} = await worker(async () => {
+      fetches++; await new Promise(resolve => setTimeout(resolve, 2)); return pngResponse(bytes);
+    }, stats);
+    const start = performance.now();
+    for (let visit = 0; visit < 10; visit++) {
+      for (let image = 0; image < 8; image++) {
+        for (const inline of [false, true, true]) {
+          if (cold) vm.runInContext('metadataCache.clear(); metadataCacheBytes = 0;',ctx);
+          const result = await metadata(listener, `https://example.test/bench${image}`, inline);
+          assert.equal(result.fetchInfo.ok, true);
+          assert.equal(Boolean(result.imageDataUrl), inline);
+        }
+      }
+    }
+    return {fetches, parses:stats.parse, exif:stats.exif, ms:Number((performance.now()-start).toFixed(1))};
+  };
+  const uncached = await run(true), cached = await run(false);
+  assert.equal(uncached.fetches, 240); assert.equal(cached.fetches, 8);
+  assert.equal(uncached.parses, 240); assert.equal(cached.parses, 8);
+  t.diagnostic(`SYNTHETIC 240 real handler calls, 8 images, 64KiB PNG, 2ms fetch delay: uncached=${JSON.stringify(uncached)} cached=${JSON.stringify(cached)}`);
 });

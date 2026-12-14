@@ -2,6 +2,55 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
+const crypto = require('node:crypto');
+const { renderer, syntheticPixels } = require('./scopes-benchmark.cjs');
+
+// Captured from the pre-optimization renderer (9c2a250): every line endpoint,
+// RGB/alpha stroke style, width, cap, guide and label, in original draw order.
+// Irregular dimensions exercise floor-based sampling and all clamped halo taps.
+const traceFixtures = [
+  ['waveform', 23, 13, 902, '36dc15ab7b598efc92e3887be4c17da13879886d97ef62d9f69fb2f1ef47a40e'],
+  ['vectorscope', 23, 13, 877, '20ae5a1a40c3b1ebe76014463bd394f588835901ce623b3ec03bada5c173090a'],
+  ['waveform', 1901, 191, 273644, 'f30a96389c1bdbd5dac85539bc96965b159708e10ae6493d13b065e95a6fda6a'],
+  ['vectorscope', 1901, 191, 78067, '5a74065d44c6c206837ed80cbea76963e921194842ea0f4863a0a8bb7cc2256c']
+];
+for (const [scope, w, h, count, digest] of traceFixtures) {
+  test(`${scope} preserves exact legacy trace math and density at ${w}x${h}`, () => {
+    const source = fs.readFileSync(require.resolve('../modules/scopes.js'), 'utf8');
+    const r = renderer(source, { record: true });
+    r.run(scope, syntheticPixels(w, h), w, h);
+    assert.equal(r.commands.length, count);
+    assert.equal(crypto.createHash('sha256').update(JSON.stringify(r.commands)).digest('hex'), digest);
+    assert.equal(r.imageDataAllocations, 0, 'line-only scopes must not allocate an unused density bitmap');
+  });
+}
+
+test('vectorscope GPU receives full sample and precise geometry; guides remain on CPU', () => {
+  const source = fs.readFileSync(require.resolve('../modules/scopes.js'), 'utf8');
+  const pixels = syntheticPixels(23, 13), gpuCanvas = { gpu: true };
+  let args;
+  const r = renderer(source, { record: true, gpu: { renderVectorscopeTrace(...values) { args = values; return gpuCanvas; } } });
+  r.run('vectorscope', pixels, 23, 13);
+  assert.equal(args[0], pixels);
+  assert.deepEqual(args.slice(1, 3), [23, 13]);
+  assert.deepEqual(args[3], { width: 320, height: 320, xMin: 12, xMax: 307, yMin: 12, yMax: 307, traceBrightness: 1.35, uiScale: 1 });
+  assert.equal(r.commands[0][0], 'drawImage');
+  assert.equal(r.commands[0][1], gpuCanvas);
+  assert.equal(r.commands.filter(c => c[0] === 'strokeRect').length, 6);
+  assert.equal(r.commands.filter(c => c[0] === 'stroke').length, 2, 'only guide circle and crosshair; no duplicate CPU trace');
+});
+
+test('vectorscope missing, null and throwing GPU backends retain identical CPU fallback', () => {
+  const source = fs.readFileSync(require.resolve('../modules/scopes.js'), 'utf8');
+  const pixels = syntheticPixels(23, 13);
+  const reference = renderer(source, { record: true });
+  reference.run('vectorscope', pixels, 23, 13);
+  for (const gpu of [{}, { renderVectorscopeTrace: () => null }, { renderVectorscopeTrace() { throw new Error('context lost'); } }]) {
+    const r = renderer(source, { record: true, gpu });
+    r.run('vectorscope', pixels, 23, 13);
+    assert.deepEqual(r.commands, reference.commands);
+  }
+});
 
 function harness() {
   let now = 0, id = 0;
@@ -217,3 +266,19 @@ test('histogram callbacks stop on disconnect and cannot overwrite a switched sco
     assert.equal(h.raf.size, 0);
   }
 });
+
+for(const scope of ['waveform','vectorscope']){
+ test(`${scope} caches rendered traces for warm navigation and invalidates size/privacy changes`,()=>{
+  const source=fs.readFileSync(require.resolve('../modules/scopes.js'),'utf8');
+  const r=renderer(source,{record:true}),pixels=syntheticPixels(23,13);
+  r.canvas.dataset.imvSourceKey='https://example.test/image.jpg';
+  r.run(scope,pixels,23,13);assert.ok(r.commands.some(c=>c[0]==='stroke'));
+  r.commands.length=0;r.run(scope,pixels,23,13);
+  assert.equal(r.commands.filter(c=>c[0]==='stroke').length,0,'Cached bitmap must avoid rebuilding trace/guide strokes');
+  assert.ok(r.commands.some(c=>c[0]==='drawImage'));
+  r.canvas.clientWidth=450;r.canvas.clientHeight=280;r.commands.length=0;r.run(scope,pixels,23,13);
+  assert.ok(r.commands.some(c=>c[0]==='stroke'),'Changed dimensions need a fresh frame');
+  r.canvas.dataset.imvNoCache='1';r.commands.length=0;r.run(scope,pixels,23,13);
+  assert.ok(r.commands.some(c=>c[0]==='stroke'),'no-store frames must not be reused');
+ });
+}

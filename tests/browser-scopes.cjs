@@ -19,16 +19,19 @@ const http=require('node:http');
  await new Promise(r=>server.listen(0,'127.0.0.1',r));
  let context;
  try{
-  context=await chromium.launchPersistentContext(profile,{headless:true,channel:'chromium',args:[`--disable-extensions-except=${root}`,`--load-extension=${root}`]});
+  context=await chromium.launchPersistentContext(profile,{headless:true,channel:'chromium',ignoreDefaultArgs:['--hide-scrollbars'],args:[...(process.env.GPU_SOFTWARE ? ['--enable-unsafe-swiftshader'] : []),...(process.env.DISABLE_SCOPE_GPU ? ['--disable-webgl'] : []),`--disable-extensions-except=${root}`,`--load-extension=${root}`]});
   const page=await context.newPage(),errors=[];
   page.on('pageerror',e=>errors.push(e.message));
+  const devtools=await context.newCDPSession(page),worlds=[];
+  devtools.on('Runtime.executionContextCreated',event=>worlds.push(event.context.id));
+  await devtools.send('Runtime.enable');
   const worker=context.serviceWorkers()[0] || await context.waitForEvent('serviceworker');
   await page.goto(`http://127.0.0.1:${server.address().port}/`);
   await worker.evaluate(async()=>{const tab=(await chrome.tabs.query({})).find(t=>t.url?.startsWith('http://127.0.0.1:'));await chrome.tabs.sendMessage(tab.id,{type:'TOGGLE_IMAGE_META_OVERLAY'})});
   await page.locator('.imv-scope-canvas').waitFor();
   await page.waitForTimeout(800);
   const attributes=await page.evaluate(()=>['.imv-scope-canvas','.imv-preview-canvas'].map(selector=>document.querySelector(selector).getContext('2d').getContextAttributes().willReadFrequently));
-  assert.deepEqual(attributes,[true,true],'Readback contexts must opt in at first creation');
+  assert.deepEqual(attributes,[false,false],'Display canvases must remain GPU-friendly; sampling uses separate readback surfaces');
   for(const mode of ['histogram','waveform','vectorscope']){
    await page.locator(`.imv-scope-btn[data-scope="${mode}"]`).click();
    await page.waitForTimeout(800);
@@ -56,7 +59,11 @@ const http=require('node:http');
     else await page.locator(navigation==='fullscreen'?'.imv-fullscreen-scope':'.imv-scope-canvas').dispatchEvent('wheel',{deltaY:120,bubbles:true,cancelable:true});
     await page.waitForTimeout(1000);
     const attributesAfterSwitch=await page.evaluate(()=>['.imv-scope-canvas','.imv-preview-canvas'].map(selector=>document.querySelector(selector).getContext('2d').getContextAttributes().willReadFrequently));
-    assert.deepEqual(attributesAfterSwitch,[true,true],'Frame carry must preserve readback context hints');
+    assert.deepEqual(attributesAfterSwitch,[false,false],'Frame carry must not force CPU rendering on drawing-only canvases');
+    if(mode!=='histogram' && (process.env.GPU_SOFTWARE || process.env.DISABLE_SCOPE_GPU)){
+      const backend=await page.locator('.imv-scope-canvas').getAttribute('data-imv-trace-backend');
+      assert.equal(backend,process.env.GPU_SOFTWARE?'webgl':'canvas2d',`${mode} must use the expected real trace backend`);
+    }
     const frames=await page.evaluate(()=>window.__scopeFrames);
     assert.ok(frames.length>=8,`${mode}/${navigation}: insufficient rendered frames`);
     assert.ok(frames.every(f=>f.alpha>0),`${mode}/${navigation}: blank scope frame`);
@@ -71,6 +78,11 @@ const http=require('node:http');
     if(navigation==='fullscreen')await page.locator('.imv-fullscreen-scope').click();
    }
   }
+  const statuses=[];
+  for(const id of worlds){try{const result=await devtools.send('Runtime.evaluate',{contextId:id,expression:'globalThis.ImageMetaScopeGpu?.getStatus()',returnByValue:true});if(result.result.value)statuses.push(result.result.value)}catch{}}
+  if(process.env.GPU_SOFTWARE)assert.ok(statuses.some(s=>s.available&&s.drawCalls>0),'Real GPU scope backend must draw in this test');
+  if(process.env.DISABLE_SCOPE_GPU)assert.ok(statuses.every(s=>!s.available&&s.drawCalls===0),'WebGL-disabled case must use CPU fallback');
+  console.log('Scope backend diagnostics:',JSON.stringify(statuses));
   assert.deepEqual(errors,[]);
  }finally{if(context)await context.close();await new Promise(r=>server.close(r));fs.rmSync(profile,{recursive:true,force:true})}
 })().catch(e=>{console.error(e);process.exitCode=1});
