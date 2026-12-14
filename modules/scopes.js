@@ -141,7 +141,7 @@
     tick(start);
   }
 
-  function sampleImagePixels(imageEl, quality = "hq") {
+  function prepareSampleCanvas(imageEl, quality) {
     const profile = SAMPLE_PROFILES[quality] || SAMPLE_PROFILES.hq;
     const targetW = profile.targetW;
     const maxSamplePixels = profile.maxSamplePixels;
@@ -158,15 +158,67 @@
     sampleCanvas.width = sampleW;
     sampleCanvas.height = sampleH;
     const sampleCtx = sampleCanvas.getContext("2d", { willReadFrequently: true });
-    if (!sampleCtx) return { error: "Scopes unavailable." };
+    return { sampleCtx, sampleW, sampleH };
+  }
 
+  function sampleReadError(error) {
+    const reason = error?.name === "SecurityError" ? "cross-origin image" : "image could not be read";
+    return { error: `Scopes unavailable (${reason}).`, reason };
+  }
+
+  // Full readback: only the histogram needs every pixel.
+  function sampleImagePixels(imageEl, quality = "hq") {
+    const { sampleCtx, sampleW, sampleH } = prepareSampleCanvas(imageEl, quality);
+    if (!sampleCtx) return { error: "Scopes unavailable.", reason: "canvas unavailable" };
     try {
       sampleCtx.drawImage(imageEl, 0, 0, sampleW, sampleH);
       const data = sampleCtx.getImageData(0, 0, sampleW, sampleH).data;
-      return { data, sampleW, sampleH, quality };
+      return { data, sampleW, sampleH, quality, rowSlots: null };
     } catch (error) {
-      const reason = error?.name === "SecurityError" ? "cross-origin image" : "image could not be read";
-      return { error: `Scopes unavailable (${reason}).`, reason };
+      return sampleReadError(error);
+    }
+  }
+
+  // Every row the waveform (floor(h/90) lattice plus its clamped nine-tap
+  // halo) and the vectorscope (floor(h/80) lattice) read. No other row is ever
+  // touched by either trace, CPU or GPU.
+  function traceSampleRows(sampleH) {
+    const rows = new Set();
+    const waveStep = Math.max(1, Math.floor(sampleH / 90));
+    const waveRows = Math.ceil(sampleH / waveStep);
+    for (let gy = -2; gy < waveRows + 2; gy += 1) rows.add(Math.max(0, Math.min(sampleH - 1, gy * waveStep)));
+    const vectorStep = Math.max(1, Math.floor(sampleH / 80));
+    for (let y = 0; y < sampleH; y += vectorStep) rows.add(y);
+    return [...rows].sort((a, b) => a - b);
+  }
+
+  // Trace readback: the same downscale as sampleImagePixels, but only the rows
+  // above are copied (about 1 MB at HQ instead of ~20 MiB). rowSlots maps a
+  // sample row to its row in the compact buffer (-1 = not read); null means
+  // the buffer holds every row.
+  function sampleImageRows(imageEl, quality = "hq") {
+    const { sampleCtx, sampleW, sampleH } = prepareSampleCanvas(imageEl, quality);
+    if (!sampleCtx) return { error: "Scopes unavailable.", reason: "canvas unavailable" };
+    try {
+      sampleCtx.drawImage(imageEl, 0, 0, sampleW, sampleH);
+      const rows = traceSampleRows(sampleH);
+      if (rows.length >= sampleH) {
+        const data = sampleCtx.getImageData(0, 0, sampleW, sampleH).data;
+        return { data, sampleW, sampleH, quality, rowSlots: null };
+      }
+      const rowBytes = sampleW * 4;
+      const data = new Uint8ClampedArray(rows.length * rowBytes);
+      const rowSlots = new Int32Array(sampleH).fill(-1);
+      for (let i = 0; i < rows.length;) {
+        let j = i;
+        while (j + 1 < rows.length && rows[j + 1] === rows[j] + 1) j += 1;
+        data.set(sampleCtx.getImageData(0, rows[i], sampleW, j - i + 1).data, i * rowBytes);
+        for (let k = i; k <= j; k += 1) rowSlots[rows[k]] = k;
+        i = j + 1;
+      }
+      return { data, sampleW, sampleH, quality, rowSlots };
+    } catch (error) {
+      return sampleReadError(error);
     }
   }
 
@@ -459,8 +511,11 @@
     traceBrightness = 1,
     guideBrightness = 1,
     shadowLift = 32,
-    animate = false
+    animate = false,
+    rowSlots = null
   ) {
+    const rowBytes = sampleW * 4;
+    const rowBase = rowSlots ? (y) => rowSlots[y] * rowBytes : (y) => y * rowBytes;
     const fullscreenBoost = getFullscreenRenderScale(canvasEl, 1.55);
     const renderScale = 1.5 * fullscreenBoost;
     const width = Math.max(256, Math.round((canvasEl.clientWidth || 256) * renderScale));
@@ -537,10 +592,9 @@
     const drawAnalogConnectors = () => {
       let gpuTrace = null;
       try {
-        gpuTrace = global.ImageMetaScopeGpu?.renderWaveformTrace?.(
-          pixelData, sampleW, sampleH,
-          { width, height, plotLeft, plotWidth, traceBrightness, renderScale }
-        );
+        const gpuOptions = { width, height, plotLeft, plotWidth, traceBrightness, renderScale };
+        if (rowSlots) gpuOptions.rowSlots = rowSlots;
+        gpuTrace = global.ImageMetaScopeGpu?.renderWaveformTrace?.(pixelData, sampleW, sampleH, gpuOptions);
       } catch { /* Preserve the complete CPU path on driver/context errors. */ }
       canvasEl.dataset.imvTraceBackend = gpuTrace ? "webgl" : "canvas2d";
       if (gpuTrace) { ctx.drawImage(gpuTrace, 0, 0); return; }
@@ -554,12 +608,6 @@
       ctx.lineJoin = "round";
       ctx.lineCap = "butt";
       const clamp255 = (v) => Math.max(0, Math.min(255, Math.round(v)));
-      const getPixelLuma = (x, y) => {
-        const sx = clamp(x, 0, sampleW - 1);
-        const sy = clamp(y, 0, sampleH - 1);
-        const sidx = (sy * sampleW + sx) * 4;
-        return (0.2126 * pixelData[sidx] + 0.7152 * pixelData[sidx + 1] + 0.0722 * pixelData[sidx + 2]);
-      };
       const lowPassMix = 0.5;
       // All nine taps lie on the same regular sampling lattice (with clamped
       // edge taps). Cache doubles, not Float32: retain the original luma math
@@ -570,12 +618,15 @@
       const luma = new Float64Array((rows + 4) * stride);
       for (let gy = -2; gy < rows + 2; gy += 1) {
         const offset = (gy + 2) * stride;
+        const base = rowBase(clamp(gy * rowStep, 0, sampleH - 1));
         for (let gx = -2; gx < columns + 2; gx += 1) {
-          luma[offset + gx + 2] = getPixelLuma(gx * xStep, gy * rowStep);
+          const sidx = base + clamp(gx * xStep, 0, sampleW - 1) * 4;
+          luma[offset + gx + 2] = (0.2126 * pixelData[sidx] + 0.7152 * pixelData[sidx + 1] + 0.0722 * pixelData[sidx + 2]);
         }
       }
 
       for (let y = 0; y < sampleH; y += rowStep) {
+        const base = rowBase(y);
         let hasPrev = false;
         let prevPx = 0;
         let prevPy = 0;
@@ -583,7 +634,7 @@
         let prevG = 0;
         let prevB = 0;
         for (let x = 0; x < sampleW; x += xStep) {
-          const idx = (y * sampleW + x) * 4;
+          const idx = base + x * 4;
           const r = pixelData[idx];
           const g = pixelData[idx + 1];
           const b = pixelData[idx + 2];
@@ -649,8 +700,11 @@
     noteEl,
     traceBrightness = 1,
     graticuleBrightness = 1,
-    animate = false
+    animate = false,
+    rowSlots = null
   ) {
+    const rowBytes = sampleW * 4;
+    const rowBase = rowSlots ? (y) => rowSlots[y] * rowBytes : (y) => y * rowBytes;
     const fullscreenBoost = getFullscreenRenderScale(canvasEl, 1.5);
     const renderScale = 1.6 * fullscreenBoost;
     const uiScale = Math.max(1, Math.min(4, fullscreenBoost));
@@ -733,13 +787,14 @@
       ctx.lineCap = "round";
       ctx.lineWidth = 0.9 * uiScale;
       for (let y = 0; y < sampleH; y += rowStep) {
+        const base = rowBase(y);
         let hasPrev = false;
         let prevX = 0;
         let prevY = 0;
         let prevCbOff = 0;
         let prevCrOff = 0;
         for (let x = 0; x < sampleW; x += xStep) {
-          const i = (y * sampleW + x) * 4;
+          const i = base + x * 4;
           const r = pixelData[i];
           const g = pixelData[i + 1];
           const b = pixelData[i + 2];
@@ -783,10 +838,9 @@
     // The backend returns null when WebGL is unavailable or loses its context.
     let gpuTrace = null;
     try {
-      gpuTrace = global.ImageMetaScopeGpu?.renderVectorscopeTrace?.(
-        pixelData, sampleW, sampleH,
-        { width, height, xMin, xMax, yMin, yMax, traceBrightness, uiScale }
-      );
+      const gpuOptions = { width, height, xMin, xMax, yMin, yMax, traceBrightness, uiScale };
+      if (rowSlots) gpuOptions.rowSlots = rowSlots;
+      gpuTrace = global.ImageMetaScopeGpu?.renderVectorscopeTrace?.(pixelData, sampleW, sampleH, gpuOptions);
     } catch {
       // Driver/backend failures must never suppress the CPU trace or guides.
     }
@@ -864,7 +918,8 @@
         noteEl,
         scopeTraceBrightness,
         scopeGuideBrightness,
-        animate
+        animate,
+        sample.rowSlots || null
       );
       return;
     }
@@ -883,10 +938,13 @@
         scopeTraceBrightness,
         scopeGuideBrightness,
         waveformShadowLift,
-        animate
+        animate,
+        sample.rowSlots || null
       );
       return;
     }
+    // Row-only trace samples never reach the histogram (it bins every pixel).
+    if (sample.rowSlots) return;
     drawHistogramFromPixels(sample.data, canvasEl, noteEl, animate);
   }
 
@@ -925,7 +983,11 @@
     scopeCanvas.dataset.imvSourceKey = previewImage.dataset?.imvSourceKey || previewImage.src || "";
     scopeCanvas.dataset.imvNoCache = previewImage.dataset?.imvNoCache || "0";
     let activeScope = selectedScopeType;
-    let sample = null;
+    // Histogram: full fast sample. Waveform/vectorscope: row-only samples at
+    // the requested quality. sampleQuality is the highest pass rendered so far.
+    let histSample = null;
+    let traceSample = null;
+    let traceQuality = "none";
     let sampleQuality = "none";
     let hqTimerId = 0;
 
@@ -941,15 +1003,30 @@
       hqTimerId = 0;
     };
 
+    const QUALITY_RANK = { none: 0, fast: 1, hq: 2, fullscreen: 3 };
+    const raiseQuality = (quality) => {
+      if (QUALITY_RANK[quality] > QUALITY_RANK[sampleQuality]) sampleQuality = quality;
+    };
+    // Failures are never cached, so a later render can still succeed.
     const getSample = (targetQuality) => {
-      if (sample && sampleQuality === targetQuality) return sample;
-      if (sample && sampleQuality === "fullscreen" && targetQuality !== "fullscreen") return sample;
-      if (sample && sampleQuality === "hq" && targetQuality === "fast") return sample;
-      const next = sampleImagePixels(previewImage, targetQuality);
-      // Failures are not cached, so a later render can still succeed.
+      if (activeScope === "histogram") {
+        // The smoothed 256-bin histogram of the 1200 px sample matches the HQ
+        // one; a full HQ readback would cost ~20 MiB per image.
+        const next = histSample || sampleImagePixels(previewImage, "fast");
+        if (next.error) return next;
+        histSample = next;
+        raiseQuality(targetQuality);
+        return next;
+      }
+      if (traceSample && QUALITY_RANK[traceQuality] >= QUALITY_RANK[targetQuality]) {
+        raiseQuality(targetQuality);
+        return traceSample;
+      }
+      const next = sampleImageRows(previewImage, targetQuality);
       if (next.error) return next;
-      sample = next;
-      sampleQuality = targetQuality;
+      traceSample = next;
+      traceQuality = targetQuality;
+      raiseQuality(targetQuality);
       return next;
     };
 
@@ -1022,7 +1099,8 @@
         // Refinement changes trace density too; blend it rather than snapping
         // to the HQ bitmap after the navigation transition has completed.
         const animateRefinement = activeScope !== "histogram";
-        renderScope(activeScope, hqSample, scopeCanvas, scopeNote, animateRefinement);
+        // The histogram always bins the fast sample: redrawing it would be identical.
+        if (hqSample !== nextSample) renderScope(activeScope, hqSample, scopeCanvas, scopeNote, animateRefinement);
         dispatchScopeRendered(animateRefinement);
       };
       hqTimerId = setTimeout(refine, HQ_RERENDER_DELAY_MS);
@@ -1088,7 +1166,9 @@
       }
     }
     previewImage.addEventListener("error", () => {
-      sample = null;
+      histSample = null;
+      traceSample = null;
+      traceQuality = "none";
       sampleQuality = "none";
       markPixelsUnavailable("image failed to load");
     });

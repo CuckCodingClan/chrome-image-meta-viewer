@@ -9,7 +9,7 @@ const vm = require('node:vm');
 
 const SCOPES = fs.readFileSync(path.join(__dirname, '../modules/scopes.js'), 'utf8');
 const EXPOSE = 'global.testScopes = { drawHistogramFromPixels, drawWaveformFromPixels, drawVectorscopeFromPixels, ' +
-  'renderScope, attachScopeSwitcher, sampleImagePixels }; global.ImageMetaScopes = {';
+  'renderScope, attachScopeSwitcher, sampleImagePixels, sampleImageRows }; global.ImageMetaScopes = {';
 
 function loadScopes(extra = {}) {
   const fills = [];
@@ -441,4 +441,206 @@ test('fullscreen scope redraws on scope-rendered and during transitions only, no
   assert.equal(copies(), base + 27, 'window resize refits once');
   run('closeFullscreenImage()');
   assert.equal(resize.live.size, 0, 'resize listener removed on close');
+});
+
+// P8 ---------------------------------------------------------------------
+const crypto = require('node:crypto');
+const { renderer, syntheticPixels } = require('./scopes-benchmark.cjs');
+
+// A sampling canvas backed by a known full-resolution sample, counting bytes read.
+function rowReadbackHarness(full, w, h) {
+  const reads = [];
+  const sampler = { width: 1, height: 1, getContext: () => ({
+    drawImage() {},
+    getImageData(x, y, rw, rh) {
+      reads.push([x, y, rw, rh]);
+      const out = new Uint8ClampedArray(rw * rh * 4);
+      for (let r = 0; r < rh; r += 1) out.set(full.subarray(((y + r) * w + x) * 4, ((y + r) * w + x + rw) * 4), r * rw * 4);
+      return { data: out };
+    }
+  }) };
+  const h2 = loadScopes({ document: { createElement: () => sampler } });
+  return { api: h2.api, context: h2.context, reads, image: { naturalWidth: w, naturalHeight: h } };
+}
+
+function rowSample(full, w, h) {
+  const r = rowReadbackHarness(full, w, h);
+  return r.api.sampleImageRows(r.image, 'hq');
+}
+
+test('row-only readback reproduces every pixel the traces read, at a fraction of the bytes (P8)', () => {
+  for (const [w, h] of [[23, 13], [1901, 191], [2800, 1800], [1200, 800], [97, 400], [5, 1]]) {
+    const full = syntheticPixels(w, h);
+    const r = rowReadbackHarness(full, w, h);
+    const s = r.api.sampleImageRows(r.image, 'hq');
+    const bytes = r.reads.reduce((n, [, , rw, rh]) => n + rw * rh * 4, 0);
+    assert.equal(bytes, s.data.length);
+    const used = new Set();
+    const ws = Math.max(1, Math.floor(h / 90)), vs = Math.max(1, Math.floor(h / 80));
+    for (let gy = -2; gy < Math.ceil(h / ws) + 2; gy += 1) used.add(Math.max(0, Math.min(h - 1, gy * ws)));
+    for (let y = 0; y < h; y += vs) used.add(y);
+    for (const y of used) {
+      const slot = s.rowSlots ? s.rowSlots[y] : y;
+      assert.ok(slot >= 0, `row ${y} must be read`);
+      assert.ok(Buffer.from(s.data.subarray(slot * w * 4, (slot + 1) * w * 4)).equals(Buffer.from(full.subarray(y * w * 4, (y + 1) * w * 4))), `row ${y} bytes`);
+    }
+    if (w === 2800) {
+      // Legacy read the whole 19.2 MiB sample; the traces need ~170 rows.
+      assert.ok(full.length / bytes > 10, `expected >10x less readback, got ${(full.length / bytes).toFixed(1)}x`);
+      console.log(`HQ 2800x1800 trace readback: ${(bytes / 1048576).toFixed(2)} MiB vs ${(full.length / 1048576).toFixed(2)} MiB`);
+    }
+  }
+});
+
+for (const scope of ['waveform', 'vectorscope']) {
+  test(`${scope} CPU trace from row-only readback is identical to the full readback (P8)`, () => {
+    for (const [w, h] of [[23, 13], [1901, 191], [2800, 1800], [1200, 800], [97, 400]]) {
+      const full = syntheticPixels(w, h);
+      const s = rowSample(full, w, h);
+      const run = (pixels, rowSlots) => {
+        const r = renderer(SCOPES, { record: true });
+        const fn = scope === 'waveform' ? 'drawWaveformFromPixels' : 'drawVectorscopeFromPixels';
+        if (scope === 'waveform') r.context.testScopes[fn](pixels, w, h, r.canvas, null, 1.35, 1, 32, false, rowSlots);
+        else r.context.testScopes[fn](pixels, w, h, r.canvas, null, 1.35, 1, false, rowSlots);
+        return crypto.createHash('sha256').update(JSON.stringify(r.commands)).digest('hex');
+      };
+      assert.equal(run(s.data, s.rowSlots), run(full, null), `${scope} ${w}x${h}`);
+    }
+  });
+}
+
+test('histogram uses the fast sample and traces use row-only samples in the scope switcher (P8)', () => {
+  const calls = [];
+  const sampler = { width: 1, height: 1, getContext: () => ({ drawImage() {},
+    getImageData(x, y, w, h) { calls.push([sampler.width, sampler.height, y, h]); return { data: new Uint8ClampedArray(w * h * 4).fill(100) }; } }) };
+  const timers = new Map(); let id = 0;
+  const h = loadScopes({ document: { createElement: () => sampler },
+    setTimeout: fn => { timers.set(++id, fn); return id; }, clearTimeout: k => timers.delete(k) });
+  const buttons = ['histogram', 'waveform'].map(scope => ({ dataset: { scope }, classList: { toggle() {} },
+    addEventListener(t, fn) { this.click = fn; } }));
+  const preview = { isConnected: true, complete: true, naturalWidth: 4000, naturalHeight: 3000, dataset: {}, addEventListener() {} };
+  const events = [];
+  h.canvas.dispatchEvent = e => events.push(e.detail);
+  h.scopes.setScopeType('histogram');
+  const rerender = h.api.attachScopeSwitcher(preview, { querySelectorAll: () => buttons }, h.canvas, null, null, null, null, null, true);
+  rerender(false);
+  assert.deepEqual(calls, [[1131, 849, 0, 849]], 'histogram: one full read of the fast (1200 px class) sample');
+  assert.equal(events.at(-1).quality, 'hq');
+  calls.length = 0;
+  buttons[1].click();
+  // As before: once an image has rendered, a scope switch renders HQ directly (blended).
+  assert.ok(calls.length > 1 && calls.every(c => c[0] === 2592), 'waveform: row reads of the HQ sample');
+  assert.ok(calls.reduce((n, c) => n + c[3], 0) < 1944 / 4);
+  assert.deepEqual({ ...events.at(-1) }, { scope: 'waveform', animate: true, quality: 'hq', unavailable: false });
+  calls.length = 0;
+  rerender(false);
+  assert.equal(calls.length, 0, 'trace sample is reused for re-renders (sliders, fullscreen exit)');
+
+  // A new image's first animated waveform frame uses fast rows, then HQ rows.
+  const fresh = loadScopes({ document: { createElement: () => sampler },
+    setTimeout: fn => { timers.set(++id, fn); return id; }, clearTimeout: k => timers.delete(k) });
+  timers.clear(); calls.length = 0;
+  fresh.scopes.setScopeType('waveform');
+  fresh.canvas.width = 0; // nothing carried: no blend RAF for the refinement to wait on
+  const r2 = fresh.api.attachScopeSwitcher(preview, { querySelectorAll: () => [] }, fresh.canvas, null, null, null, null, null, true);
+  r2(true);
+  assert.ok(calls.length > 1 && calls.every(c => c[0] === 1131), 'first frame: fast rows');
+  calls.length = 0;
+  [...timers.values()].forEach(fn => fn());
+  assert.ok(calls.length > 1 && calls.every(c => c[0] === 2592), 'refinement: HQ rows');
+  calls.length = 0;
+  buttons[0].click();
+  assert.equal(calls.length, 0, 'switching back to the histogram reuses its sample');
+});
+
+// Recording fake WebGL: captures the per-vertex attribute stream as drawn.
+function recordingGl({ instanced }) {
+  const buffers = []; let bound = null; const attribs = {}; const divisors = {}; const draws = [];
+  const gl = {
+    VERTEX_SHADER: 1, FRAGMENT_SHADER: 2, ARRAY_BUFFER: 3, DYNAMIC_DRAW: 4, STATIC_DRAW: 11, COLOR_BUFFER_BIT: 5, FLOAT: 6, TRIANGLES: 7,
+    BLEND: 8, DITHER: 9, ONE: 1, ONE_MINUS_SRC_ALPHA: 10,
+    isContextLost: () => false, createShader: () => ({}), shaderSource() {}, compileShader() {}, getShaderParameter: () => true,
+    createProgram: () => ({}), attachShader() {}, linkProgram() {}, getProgramParameter: () => true, deleteShader() {},
+    createBuffer() { const b = { data: new Float32Array(0) }; buffers.push(b); return b; },
+    bindBuffer(_, b) { bound = b; },
+    bufferData(_, sizeOrData) { bound.data = typeof sizeOrData === 'number' ? new Float32Array(sizeOrData / 4) : new Float32Array(sizeOrData); },
+    bufferSubData(_, offset, data) { bound.data.set(data, offset / 4); },
+    getUniformLocation: (p, n) => n, uniform2f() {}, uniform1f() {},
+    getAttribLocation: (p, n) => ['a_rgb', 'b_rgb', 'corner'].indexOf(n),
+    enableVertexAttribArray() {},
+    vertexAttribPointer(loc, size, type, norm, stride, offset) { attribs[loc] = { buffer: bound, size, stride: stride / 4, offset: offset / 4 }; },
+    viewport() {}, clearColor() {}, clear() {}, useProgram() {}, disable() {}, enable() {}, blendFunc() {},
+    drawArrays(mode, first, count) { draws.push(expand(count, 1)); },
+    deleteBuffer() {}, deleteProgram() {},
+    getExtension(name) {
+      if (name === 'ANGLE_instanced_arrays' && instanced) return {
+        vertexAttribDivisorANGLE(loc, d) { divisors[loc] = d; },
+        drawArraysInstancedANGLE(mode, first, count, instances) { draws.push(expand(count, instances)); }
+      };
+      return null;
+    }
+  };
+  function expand(count, instances) {
+    const out = [];
+    for (let i = 0; i < instances; i += 1) for (let v = 0; v < count; v += 1) {
+      for (const loc of [0, 1, 2]) {
+        const a = attribs[loc], index = divisors[loc] ? i : (instances > 1 || divisors[0] ? v : i * count + v);
+        for (let k = 0; k < a.size; k += 1) out.push(a.buffer.data[index * a.stride + a.offset + k]);
+      }
+    }
+    return out;
+  }
+  return { gl, draws };
+}
+function loadGpu(file, glFactory) {
+  let rec;
+  const context = vm.createContext({ Float32Array, Float64Array, Int32Array, Math, Number, Error,
+    document: { createElement: () => ({ width: 0, height: 0, addEventListener() {}, getContext() { rec = glFactory(); return rec.gl; } }) } });
+  vm.runInContext(fs.readFileSync(file, 'utf8'), context);
+  return { gpu: context.ImageMetaScopeGpu, draws: () => rec.draws };
+}
+
+for (const kind of ['waveform', 'vectorscope']) {
+  test(`GPU ${kind} vertex stream matches the legacy backend, instanced and fallback, full and row-only (P8)`, () => {
+    for (const [w, h] of [[23, 13], [1901, 191], [2800, 1800], [5, 1]]) {
+      const full = syntheticPixels(w, h);
+      const rows = rowSample(full, w, h);
+      const opts = kind === 'waveform'
+        ? { width: 384, height: 135, plotLeft: 45, plotWidth: 338, traceBrightness: 1.35, renderScale: 1.5 }
+        : { width: 320, height: 320, xMin: 12, xMax: 307, yMin: 12, yMax: 307, traceBrightness: 1.35, uiScale: 1 };
+      const fn = kind === 'waveform' ? 'renderWaveformTrace' : 'renderVectorscopeTrace';
+      const legacy = loadGpu(path.join(LEGACY, 'scope-gpu.js'), () => recordingGl({ instanced: false }));
+      assert.ok(legacy.gpu[fn](full, w, h, opts));
+      const reference = legacy.draws()[0];
+      for (const instanced of [true, false]) {
+        for (const [pixels, rowSlots] of [[full, null], [rows.data, rows.rowSlots]]) {
+          const current = loadGpu(path.join(__dirname, '../modules/scope-gpu.js'), () => recordingGl({ instanced }));
+          assert.ok(current.gpu[fn](pixels, w, h, rowSlots ? { ...opts, rowSlots } : opts));
+          const stream = current.draws()[0];
+          assert.equal(stream.length, reference.length, `${kind} ${w}x${h} instanced=${instanced} rows=${!!rowSlots}`);
+          assert.ok(stream.every((v, i) => v === reference[i] || (Number.isNaN(v) && Number.isNaN(reference[i]))),
+            `${kind} ${w}x${h} instanced=${instanced} rows=${!!rowSlots}: identical vertex stream`);
+        }
+      }
+    }
+  });
+}
+
+test('GPU upload per render is one compact segment record with instancing (P8)', () => {
+  let uploaded = 0;
+  const factory = () => { const r = recordingGl({ instanced: true }); const sub = r.gl.bufferSubData; r.gl.bufferSubData = (t, o, d) => { uploaded += d.byteLength; sub(t, o, d); }; return r; };
+  const { gpu } = loadGpu(path.join(__dirname, '../modules/scope-gpu.js'), factory);
+  const w = 2800, h = 1800, full = syntheticPixels(w, h), rows = rowSample(full, w, h);
+  gpu.renderWaveformTrace(rows.data, w, h, { width: 384, height: 135, plotLeft: 45, plotWidth: 338, rowSlots: rows.rowSlots });
+  const segments = Math.ceil(h / 20) * (Math.ceil(w / 3) - 1);
+  assert.equal(uploaded, segments * 6 * 4, 'six floats per segment (legacy: 48)');
+});
+
+test('invalid rowSlots or a short compact buffer fall back to null, never a wrong trace (P8)', () => {
+  const { gpu } = loadGpu(path.join(__dirname, '../modules/scope-gpu.js'), () => recordingGl({ instanced: true }));
+  const w = 100, h = 200, full = syntheticPixels(w, h), rows = rowSample(full, w, h);
+  const o = { width: 64, height: 64, plotLeft: 4, plotWidth: 58 };
+  assert.equal(gpu.renderWaveformTrace(rows.data.subarray(0, w * 4), w, h, { ...o, rowSlots: rows.rowSlots }), null);
+  assert.equal(gpu.renderWaveformTrace(rows.data, w, h, { ...o, rowSlots: new Int32Array(3) }), null);
+  assert.equal(gpu.renderWaveformTrace(rows.data, w, h, o), null, 'compact data without rowSlots is too short');
 });

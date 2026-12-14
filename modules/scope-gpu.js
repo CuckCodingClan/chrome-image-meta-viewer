@@ -4,6 +4,8 @@
   const MAX_SEGMENTS = 300000;
   const MAX_SIZE = 4096;
   let state, unavailable = false;
+  const CORNERS = [0,-1,1,-1,0,1,0,1,1,-1,1,1];
+  const SEGMENT_FLOATS = 6;
   const vertex = `
     precision highp float;
     attribute vec3 a_rgb, b_rgb;
@@ -70,10 +72,12 @@
     const gl=canvas.getContext('webgl', { alpha:true, premultipliedAlpha:true,
       antialias:false, depth:false, stencil:false, preserveDrawingBuffer:true });
     if(!gl) { unavailable=true; return null; }
-    const s={canvas,gl,lost:false,failed:false,capacity:0,data:null,program:null,buffer:null};
+    const s={canvas,gl,lost:false,failed:false,capacity:0,data:null,program:null,buffer:null,
+      instanced:null,cornerBuffer:null,expanded:null};
     canvas.addEventListener('webglcontextlost', e=>{e.preventDefault();s.lost=true;});
     canvas.addEventListener('webglcontextrestored', ()=>{
       s.lost=false;s.failed=false;s.program=null;s.buffer=null;s.capacity=0;s.data=null;
+      s.instanced=null;s.cornerBuffer=null;s.expanded=null;
     });
     return s;
   }
@@ -92,17 +96,77 @@
       s.program=program;s.buffer=gl.createBuffer();s.uniforms={};
       for(const name of ['size','xrange','yrange','radius','brightness','waveform']) s.uniforms[name]=gl.getUniformLocation(program,name);
       s.attributes=['a_rgb','b_rgb','corner'].map(name=>gl.getAttribLocation(program,name));
+      // One instance per segment (6 floats) instead of 6 vertices x 8 floats.
+      s.instanced=gl.getExtension('ANGLE_instanced_arrays')||null;
+      if(s.instanced){
+        s.cornerBuffer=gl.createBuffer();
+        gl.bindBuffer(gl.ARRAY_BUFFER,s.cornerBuffer);
+        gl.bufferData(gl.ARRAY_BUFFER,new Float32Array(CORNERS),gl.STATIC_DRAW);
+      }
     } catch(e) {
       if(program) gl.deleteProgram(program);
       s.failed=true;
     } finally { shaders.forEach(shader=>gl.deleteShader(shader)); }
+  }
+  // Byte offset of sample row y. rowSlots (from a row-only readback) maps a
+  // sample row to its row in the compact buffer; without it rows are dense.
+  function rowOffsets(w,h,rowSlots) {
+    if(!rowSlots) return null;
+    if(rowSlots.length<h) throw Error('rowSlots');
+    return y=>rowSlots[y]*w*4;
+  }
+  function minPixelLength(w,h,rowSlots) {
+    if(!rowSlots) return w*h*4;
+    let rows=0;for(let y=0;y<h;y++) if(rowSlots[y]>=0) rows=Math.max(rows,rowSlots[y]+1);
+    return rows*w*4;
+  }
+  function ensureCapacity(s,gl,segments) {
+    if(segments<=s.capacity) return;
+    s.capacity=Math.min(MAX_SEGMENTS,Math.max(segments,s.capacity*2,1024));
+    s.data=new Float32Array(s.capacity*SEGMENT_FLOATS);
+    s.expanded=null;
+    gl.bindBuffer(gl.ARRAY_BUFFER,s.buffer);
+    gl.bufferData(gl.ARRAY_BUFFER,s.capacity*SEGMENT_FLOATS*(s.instanced?1:8)*4,gl.DYNAMIC_DRAW);
+  }
+  // Uploads the compact per-segment data and draws every segment as a quad.
+  function drawSegments(s,gl,segments) {
+    gl.useProgram(s.program);
+    const [aLoc,bLoc,cornerLoc]=s.attributes;
+    if(s.instanced){
+      const ext=s.instanced;
+      gl.bindBuffer(gl.ARRAY_BUFFER,s.buffer);
+      gl.bufferSubData(gl.ARRAY_BUFFER,0,s.data.subarray(0,segments*SEGMENT_FLOATS));
+      gl.enableVertexAttribArray(aLoc);gl.vertexAttribPointer(aLoc,3,gl.FLOAT,false,24,0);ext.vertexAttribDivisorANGLE(aLoc,1);
+      gl.enableVertexAttribArray(bLoc);gl.vertexAttribPointer(bLoc,3,gl.FLOAT,false,24,12);ext.vertexAttribDivisorANGLE(bLoc,1);
+      gl.bindBuffer(gl.ARRAY_BUFFER,s.cornerBuffer);
+      gl.enableVertexAttribArray(cornerLoc);gl.vertexAttribPointer(cornerLoc,2,gl.FLOAT,false,8,0);ext.vertexAttribDivisorANGLE(cornerLoc,0);
+      return {draw:()=>ext.drawArraysInstancedANGLE(gl.TRIANGLES,0,6,segments)};
+    }
+    // Fallback without instancing: the original 6-vertex x 8-float layout.
+    if(!s.expanded||s.expanded.length<s.capacity*48) s.expanded=new Float32Array(s.capacity*48);
+    const src=s.data,out=s.expanded;let o=0;
+    for(let i=0;i<segments;i++){
+      const k=i*SEGMENT_FLOATS;
+      for(let v=0;v<6;v++){
+        out[o++]=src[k];out[o++]=src[k+1];out[o++]=src[k+2];
+        out[o++]=src[k+3];out[o++]=src[k+4];out[o++]=src[k+5];
+        out[o++]=CORNERS[v*2];out[o++]=CORNERS[v*2+1];
+      }
+    }
+    gl.bindBuffer(gl.ARRAY_BUFFER,s.buffer);
+    gl.bufferSubData(gl.ARRAY_BUFFER,0,out.subarray(0,o));
+    s.attributes.forEach((location,i)=>{
+      gl.enableVertexAttribArray(location);gl.vertexAttribPointer(location,i===2?2:3,gl.FLOAT,false,32,i*12);
+    });
+    return {draw:()=>gl.drawArrays(gl.TRIANGLES,0,segments*6)};
   }
   function renderVectorscopeTrace(pixels,w,h,options) {
     try {
       const o=options||{}, {width,height,xMin,xMax,yMin,yMax}=o;
       if(![w,h,width,height].every(v=>Number.isInteger(v)&&v>0)||width>MAX_SIZE||height>MAX_SIZE||
         ![xMin,xMax,yMin,yMax].every(Number.isFinite)||xMax<xMin||yMax<yMin||
-        !pixels||pixels.length<w*h*4) return null;
+        !pixels||pixels.length<minPixelLength(w,h,o.rowSlots)) return null;
+      const rowAt=rowOffsets(w,h,o.rowSlots)||(y=>y*w*4);
       const rowStep=Math.max(1,Math.floor(h/80)), xStep=Math.max(1,Math.floor(w/260));
       const segments=Math.ceil(h/rowStep)*Math.max(0,Math.ceil(w/xStep)-1);
       if(segments>MAX_SEGMENTS||unavailable) return null;
@@ -115,34 +179,25 @@
       if(s.canvas.height!==height) s.canvas.height=height;
       gl.viewport(0,0,width,height);gl.clearColor(0,0,0,0);gl.clear(gl.COLOR_BUFFER_BIT);
       if(!segments) return s.canvas;
-      if(segments>s.capacity) {
-        s.capacity=Math.min(MAX_SEGMENTS,Math.max(segments,s.capacity*2,1024));
-        s.data=new Float32Array(s.capacity*48);
-        gl.bindBuffer(gl.ARRAY_BUFFER,s.buffer);
-        gl.bufferData(gl.ARRAY_BUFFER,s.data.byteLength,gl.DYNAMIC_DRAW);
-      }
-      const corners=[0,-1,1,-1,0,1,0,1,1,-1,1,1];
+      ensureCapacity(s,gl,segments);
+      const d=s.data;
       let offset=0;
-      for(let y=0;y<h;y+=rowStep) for(let x=xStep;x<w;x+=xStep) {
-        const a=(y*w+x-xStep)*4,b=(y*w+x)*4;
-        for(let k=0;k<6;k++) {
-          s.data[offset++]=pixels[a];s.data[offset++]=pixels[a+1];s.data[offset++]=pixels[a+2];
-          s.data[offset++]=pixels[b];s.data[offset++]=pixels[b+1];s.data[offset++]=pixels[b+2];
-          s.data[offset++]=corners[k*2];s.data[offset++]=corners[k*2+1];
+      for(let y=0;y<h;y+=rowStep) {
+        const row=rowAt(y);
+        for(let x=xStep;x<w;x+=xStep) {
+          const a=row+(x-xStep)*4,b=row+x*4;
+          d[offset++]=pixels[a];d[offset++]=pixels[a+1];d[offset++]=pixels[a+2];
+          d[offset++]=pixels[b];d[offset++]=pixels[b+1];d[offset++]=pixels[b+2];
         }
       }
-      gl.useProgram(s.program);gl.bindBuffer(gl.ARRAY_BUFFER,s.buffer);
-      gl.bufferSubData(gl.ARRAY_BUFFER,0,s.data.subarray(0,offset));
-      s.attributes.forEach((location,i)=>{
-        gl.enableVertexAttribArray(location);gl.vertexAttribPointer(location,i===2?2:3,gl.FLOAT,false,32,i*12);
-      });
+      const batch=drawSegments(s,gl,segments);
       gl.uniform2f(s.uniforms.size,width,height);gl.uniform2f(s.uniforms.xrange,xMin,xMax);gl.uniform2f(s.uniforms.yrange,yMin,yMax);
       gl.uniform1f(s.uniforms.waveform,0);
       gl.uniform1f(s.uniforms.radius,0.45*(Number.isFinite(o.uiScale)?Math.max(0,o.uiScale):1));
       gl.uniform1f(s.uniforms.brightness,Number.isFinite(o.traceBrightness)?o.traceBrightness:1);
       gl.disable(gl.DITHER);
       gl.enable(gl.BLEND);gl.blendFunc(gl.ONE,gl.ONE_MINUS_SRC_ALPHA);
-      gl.drawArrays(gl.TRIANGLES,0,segments*6);
+      batch.draw();
       s.drawCalls=(s.drawCalls||0)+1;
       return gl.isContextLost()?null:s.canvas;
     } catch(e) { if(state) state.failed=true;return null; }
@@ -153,7 +208,9 @@
     try {
       const o=options||{}, {width,height,plotLeft,plotWidth}=o;
       if(![w,h,width,height].every(v=>Number.isInteger(v)&&v>0)||width>MAX_SIZE||height>MAX_SIZE||
-        ![plotLeft,plotWidth].every(Number.isFinite)||plotWidth<0||!pixels||pixels.length<w*h*4||unavailable) return null;
+        ![plotLeft,plotWidth].every(Number.isFinite)||plotWidth<0||!pixels||
+        pixels.length<minPixelLength(w,h,o.rowSlots)||unavailable) return null;
+      const rowAt=rowOffsets(w,h,o.rowSlots)||(y=>y*w*4);
       const ys=Math.max(1,Math.floor(h/90)),xs=Math.max(1,Math.floor(w/900));
       const rows=Math.ceil(h/ys),cols=Math.ceil(w/xs),segments=rows*Math.max(0,cols-1);
       if(segments>MAX_SEGMENTS) return null;
@@ -166,48 +223,40 @@
       if(s.canvas.height!==height)s.canvas.height=height;
       gl.viewport(0,0,width,height);gl.clearColor(0,0,0,0);gl.clear(gl.COLOR_BUFFER_BIT);
       if(!segments)return s.canvas;
-      if(segments>s.capacity){
-        s.capacity=Math.min(MAX_SEGMENTS,Math.max(segments,s.capacity*2,1024));
-        s.data=new Float32Array(s.capacity*48);
-        gl.bindBuffer(gl.ARRAY_BUFFER,s.buffer);gl.bufferData(gl.ARRAY_BUFFER,s.data.byteLength,gl.DYNAMIC_DRAW);
-      }
+      ensureCapacity(s,gl,segments);
       const stride=cols+4,needed=(rows+4)*stride;
       if(!s.luma||s.luma.length<needed)s.luma=new Float64Array(needed);
       const l=s.luma;
       for(let gy=-2;gy<rows+2;gy++)for(let gx=-2;gx<cols+2;gx++){
-        const i=(Math.max(0,Math.min(h-1,gy*ys))*w+Math.max(0,Math.min(w-1,gx*xs)))*4;
+        const i=rowAt(Math.max(0,Math.min(h-1,gy*ys)))+Math.max(0,Math.min(w-1,gx*xs))*4;
         l[(gy+2)*stride+gx+2]=.2126*pixels[i]+.7152*pixels[i+1]+.0722*pixels[i+2];
       }
-      const corners=[0,-1,1,-1,0,1,0,1,1,-1,1,1];let offset=0;
+      const d=s.data;let offset=0;
       for(let gy=0;gy<rows;gy++){
+        const row=rowAt(gy*ys);
         let ax=0,ay=0,prev=0;
         for(let gx=0;gx<cols;gx++){
           const li=(gy+2)*stride+gx+2,base=l[li];
           const blur=(l[li-2]+l[li-1]+l[li+1]+l[li+2]+l[li-2*stride]+l[li-stride]+l[li+stride]+l[li+2*stride]+base)/9;
           const lum=Math.max(0,Math.min(255,base*.5+blur*.5));
           const bx=plotLeft+gx*xs/Math.max(w-1,1)*Math.max(1,plotWidth-1),by=(255-lum)/255*(height-1);
-          const i=(gy*ys*w+gx*xs)*4;
+          const i=row+gx*xs*4;
           if(gx){
             const r=Math.round((pixels[prev]+pixels[i])*.5),g=Math.round((pixels[prev+1]+pixels[i+1])*.5),b=Math.round((pixels[prev+2]+pixels[i+2])*.5);
             const max=Math.max(r,g,b),scale=max?255/max:0;
             const packed=max?Math.round(r*scale)*65536+Math.round(g*scale)*256+Math.round(b*scale):16777215;
-            for(let k=0;k<6;k++){
-              s.data[offset++]=ax;s.data[offset++]=ay;s.data[offset++]=packed;
-              s.data[offset++]=bx;s.data[offset++]=by;s.data[offset++]=0;
-              s.data[offset++]=corners[k*2];s.data[offset++]=corners[k*2+1];
-            }
+            d[offset++]=ax;d[offset++]=ay;d[offset++]=packed;
+            d[offset++]=bx;d[offset++]=by;d[offset++]=0;
           }
           ax=bx;ay=by;prev=i;
         }
       }
-      gl.useProgram(s.program);gl.bindBuffer(gl.ARRAY_BUFFER,s.buffer);
-      gl.bufferSubData(gl.ARRAY_BUFFER,0,s.data.subarray(0,offset));
-      s.attributes.forEach((loc,i)=>{gl.enableVertexAttribArray(loc);gl.vertexAttribPointer(loc,i===2?2:3,gl.FLOAT,false,32,i*12);});
+      const batch=drawSegments(s,gl,segments);
       gl.uniform2f(s.uniforms.size,width,height);gl.uniform1f(s.uniforms.waveform,1);
       gl.uniform1f(s.uniforms.radius,Math.max(.75,.75*(Number.isFinite(o.renderScale)?o.renderScale:1))*.5);
       gl.uniform1f(s.uniforms.brightness,Number.isFinite(o.traceBrightness)?o.traceBrightness:1);
       gl.disable(gl.DITHER);gl.enable(gl.BLEND);gl.blendFunc(gl.ONE,gl.ONE_MINUS_SRC_ALPHA);
-      gl.drawArrays(gl.TRIANGLES,0,segments*6);s.drawCalls=(s.drawCalls||0)+1;
+      batch.draw();s.drawCalls=(s.drawCalls||0)+1;
       return gl.isContextLost()?null:s.canvas;
     }catch(e){if(state)state.failed=true;return null;}
   }
@@ -231,11 +280,12 @@
       const gl=s.gl;
       if(gl&&!gl.isContextLost()) {
         if(s.buffer) gl.deleteBuffer(s.buffer);
+        if(s.cornerBuffer) gl.deleteBuffer(s.cornerBuffer);
         if(s.program) gl.deleteProgram(s.program);
         gl.getExtension('WEBGL_lose_context')?.loseContext();
       }
     } catch(e) { /* Context teardown is best effort. */ }
-    s.data=null;s.luma=null;s.buffer=null;s.program=null;s.capacity=0;
+    s.data=null;s.expanded=null;s.luma=null;s.buffer=null;s.cornerBuffer=null;s.program=null;s.capacity=0;
     if(s.canvas){s.canvas.width=1;s.canvas.height=1;}
   }
   global.ImageMetaScopeGpu=Object.freeze({renderVectorscopeTrace,renderWaveformTrace,getStatus,dispose});
