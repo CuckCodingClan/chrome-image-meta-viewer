@@ -79,6 +79,7 @@ Chrome extension (MV3) that overlays image metadata (EXIF, source, dimensions) o
 - Opens a larger preview view for the selected image, supports fullscreen viewing, and includes preview modes for normal view, false color, focus peaking, and alpha-channel display.
 - Includes image analysis scopes with histogram, waveform, and vectorscope views.
 - Supports switching between images from the details view using the mouse wheel.
+- Keyboard shortcuts while the overlay is open: arrows / j k, Home/End, Page Up/Down to move through the visible list; f / Shift+F fullscreen preview or scope; p / Shift+P preview mode; 1/2/3 and Tab scopes; / or Ctrl/Cmd+F search; v variants; s sort key; o open; c copy URL; d download visible; r rescan; ? shows the shortcut list (defined once in `modules/shortcuts.js`).
 - Exports the current visible or filtered scan result as a ZIP archive with the image files plus JSON/CSV metadata summaries via the list-panel download button.
 - Works on all URLs covered by the extension permissions.
 
@@ -96,8 +97,7 @@ Possible future items to track here:
 8. Further metadata views, such as deeper scope statistics and additional analysis summaries beyond the current tone/channel and structure readouts.
 9. Better list workflows, such as multi-select, favorites, bulk actions, and quick-copy actions beyond the current grouped-variant controls.
 10. Additional parser depth for supported formats, including richer TIFF details and cursor-specific handling.
-11. More keyboard shortcuts and navigation controls for common power-user actions.
-12. OCR support for extracting text from images, with room for future search and export integration.
+11. OCR support for extracting text from images, with room for future search and export integration.
 
 
 ## Reliability refactor and verification

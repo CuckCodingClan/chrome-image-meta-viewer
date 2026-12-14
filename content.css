@@ -489,3 +489,12 @@
 
 /* Skip offscreen row layout/paint without changing DOM/search/export semantics. */
 .imv-list-items .imv-item { content-visibility: auto; contain-intrinsic-size: auto 94px; }
+
+/* Keyboard shortcut help (toggled with "?"). */
+.imv-shortcut-help { position: absolute; inset: 0; z-index: 8; display: flex; align-items: center; justify-content: center; background: var(--imv-color-backdrop); cursor: default; }
+.imv-shortcut-help-box { max-height: 86vh; overflow: auto; padding: 14px 18px; border: 1px solid var(--imv-color-border); border-radius: 10px; background: var(--imv-color-surface); color: var(--imv-color-text); font-size: 12px; box-shadow: 0 12px 40px rgba(0, 0, 0, 0.5); }
+.imv-shortcut-help-box h3 { margin: 0 0 10px; font-size: 13px; color: var(--imv-color-text-strong); }
+.imv-shortcut-help-box table { border-collapse: collapse; }
+.imv-shortcut-help-box td { padding: 3px 10px 3px 0; vertical-align: top; }
+.imv-shortcut-keys { white-space: nowrap; color: var(--imv-color-secondary); }
+.imv-shortcut-help-box kbd { display: inline-block; min-width: 18px; padding: 1px 5px; border: 1px solid var(--imv-color-border-soft); border-radius: 4px; background: var(--imv-color-surface-muted); color: var(--imv-color-text-strong); font: 11px ui-monospace, monospace; text-align: center; }

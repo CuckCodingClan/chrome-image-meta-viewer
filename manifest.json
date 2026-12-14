@@ -32,6 +32,7 @@
         "modules/scope-gpu.js",
         "modules/scopes.js",
         "modules/preview-modes.js",
+        "modules/shortcuts.js",
         "content.js"
       ],
       "run_at": "document_idle"
