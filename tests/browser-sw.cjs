@@ -110,7 +110,9 @@ pages['/list']=imgs(['/p/aaa-first.png','/r/exif-land.jpg','/n/exif-port.jpg','/
 pages['/export']=imgs(['/z/a/photo.jpg','/z/b/photo.jpg','/z/pic.jpg','/z/noext','/z/login.jpg','/z/missing.png','/z/slow/stream.jpg']);
 pages['/reinject']=imgs(['/p/aaa-first.png','/p/noise.png']);
 
-function formatFileSize(bytes){const kb=bytes/1024;if(bytes<1024)return `${bytes} B`;if(kb<1024)return `${kb.toFixed(1).replace('.',',')} KB`;return `${(kb/1024).toFixed(2).replace('.',',')} MB`;}
+// Mirrors shared.formatFileSize: locale-aware decimals (headless Chromium runs en-US).
+const fmt=(v,d)=>new Intl.NumberFormat('en-US',{maximumFractionDigits:d,minimumFractionDigits:d}).format(v);
+function formatFileSize(bytes){const kb=bytes/1024;if(bytes<1024)return `${bytes} B`;if(kb<1024)return `${fmt(kb,1)} KB`;return `${fmt(kb/1024,2)} MB`;}
 const sleep=(ms)=>new Promise((r)=>setTimeout(r,ms));
 
 // Requests made by the extension worker (fetch(), not <img> loads by the page).
