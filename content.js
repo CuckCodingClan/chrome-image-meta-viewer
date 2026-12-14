@@ -2650,36 +2650,18 @@ function openOverlay(initialSelectedSrc) {
   });
 
   overlayKeyHandler = (event) => {
-    if (event.key === "Escape") {
-      if (fullscreenImageOverlayEl) {
-        closeFullscreenImage();
-        return;
-      }
-      closeOverlay();
-      return;
-    }
-
-    if (isTypingTarget(event.target)) return;
-
-    if (event.key === "1") {
-      if (requestScopeChange("histogram")) event.preventDefault();
-      return;
-    }
-
-    if (event.key === "2") {
-      if (requestScopeChange("waveform")) event.preventDefault();
-      return;
-    }
-
-    if (event.key === "3") {
-      if (requestScopeChange("vectorscope")) event.preventDefault();
-      return;
-    }
-
-    if (event.key === "Tab") {
-      if (cycleScope(event.shiftKey ? -1 : 1)) {
-        event.preventDefault();
-      }
+    const action = globalThis.ImageMetaShortcuts?.resolveShortcut?.({
+      key: event.key,
+      shiftKey: event.shiftKey,
+      ctrlKey: event.ctrlKey,
+      metaKey: event.metaKey,
+      altKey: event.altKey,
+      typing: isShortcutTypingTarget(event.target)
+    });
+    if (!action) return;
+    if (runShortcutAction(action, event) !== false) {
+      event.preventDefault();
+      event.stopPropagation();
     }
   };
   document.addEventListener("keydown", overlayKeyHandler, true);
@@ -2820,6 +2802,186 @@ function setupPrefsHooks(root, body) {
   handle.addEventListener("pointerup", endDrag);
   handle.addEventListener("pointercancel", endDrag);
   body.appendChild(handle);
+}
+
+// Keyboard shortcuts: keys -> action names live in modules/shortcuts.js;
+// this block maps action names to the existing overlay functions.
+function isShortcutTypingTarget(target) {
+  if (!isTypingTarget(target)) return false;
+  const type = String(target.type || "").toLowerCase();
+  return !(target.tagName === "INPUT" && ["checkbox", "radio", "button", "submit", "reset"].includes(type));
+}
+
+function getShortcutHelpEl() {
+  return overlayRoot?.querySelector?.(".imv-shortcut-help") || null;
+}
+
+function toggleShortcutHelp() {
+  const existing = getShortcutHelpEl();
+  if (existing) {
+    existing.remove();
+    return;
+  }
+  if (!overlayRoot) return;
+  const isMac = /Mac|iPhone|iPad/i.test(String(navigator.platform || navigator.userAgent || ""));
+  const rows = globalThis.ImageMetaShortcuts?.getHelpRows?.(isMac) || [];
+  const help = document.createElement("div");
+  help.className = "imv-shortcut-help";
+  help.setAttribute("role", "dialog");
+  help.setAttribute("aria-label", "Keyboard shortcuts");
+  const box = document.createElement("div");
+  box.className = "imv-shortcut-help-box";
+  const heading = document.createElement("h3");
+  heading.textContent = "Keyboard shortcuts";
+  box.appendChild(heading);
+  const table = document.createElement("table");
+  for (const row of rows) {
+    const tr = document.createElement("tr");
+    const keysCell = document.createElement("td");
+    keysCell.className = "imv-shortcut-keys";
+    row.keys.forEach((key, i) => {
+      if (i) keysCell.appendChild(document.createTextNode(" / "));
+      const kbd = document.createElement("kbd");
+      kbd.textContent = key;
+      keysCell.appendChild(kbd);
+    });
+    const descCell = document.createElement("td");
+    descCell.textContent = row.description;
+    tr.appendChild(keysCell);
+    tr.appendChild(descCell);
+    table.appendChild(tr);
+  }
+  box.appendChild(table);
+  help.appendChild(box);
+  help.addEventListener("click", () => help.remove());
+  overlayRoot.appendChild(help);
+}
+
+function handleShortcutEscape(event) {
+  const help = getShortcutHelpEl();
+  if (help) {
+    help.remove();
+    return;
+  }
+  if (searchInputEl && event.target === searchInputEl) {
+    if (searchInputEl.value) {
+      searchInputEl.value = "";
+      searchInputEl.dispatchEvent(new Event("input", { bubbles: true }));
+    } else {
+      searchInputEl.blur();
+    }
+    return;
+  }
+  if (fullscreenImageOverlayEl) {
+    closeFullscreenImage();
+    return;
+  }
+  closeOverlay();
+}
+
+function cyclePreviewModeShortcut(step) {
+  const buttons = Array.from(detailsEl?.querySelectorAll?.(".imv-preview-mode-btn") || []);
+  if (!buttons.length) return false;
+  const current = Math.max(0, buttons.findIndex((btn) => btn.classList.contains("is-active")));
+  const next = buttons[(current + step + buttons.length) % buttons.length];
+  next.click();
+  setStatusMessage(`Preview: ${next.textContent}`);
+  return true;
+}
+
+function cycleSortShortcut() {
+  if (!sortSelectEl || !sortSelectEl.options.length) return false;
+  const options = Array.from(sortSelectEl.options);
+  const current = Math.max(0, options.findIndex((opt) => opt.value === sortSelectEl.value));
+  const next = options[(current + 1) % options.length];
+  sortSelectEl.value = next.value;
+  sortSelectEl.dispatchEvent(new Event("change", { bubbles: true }));
+  setStatusMessage(`Sort: ${next.textContent}`);
+  return true;
+}
+
+function toggleVariantsShortcut() {
+  if (!showVariantsToggleEl) return false;
+  showVariantsToggleEl.checked = !showVariantsToggleEl.checked;
+  showVariantsToggleEl.dispatchEvent(new Event("change", { bubbles: true }));
+  setStatusMessage(showVariantsToggleEl.checked ? "Showing smaller variants." : "Hiding smaller variants.");
+  return true;
+}
+
+function toggleFullscreenImageShortcut() {
+  if (fullscreenImageOverlayEl?.dataset?.fullscreenKey === "image") {
+    closeFullscreenImage();
+    return true;
+  }
+  const canvas = detailsEl?.querySelector?.(".imv-preview-canvas");
+  if (!canvas) return false;
+  canvas.click();
+  return true;
+}
+
+function toggleFullscreenScopeShortcut() {
+  if (fullscreenImageOverlayEl?.dataset?.fullscreenKey === "scope") {
+    closeFullscreenImage();
+    return true;
+  }
+  const scopeCanvas = getCurrentScopeCanvas();
+  if (!scopeCanvas) return false;
+  toggleFullscreenScope(scopeCanvas);
+  return true;
+}
+
+function focusSearchShortcut() {
+  if (!searchInputEl) return false;
+  searchInputEl.focus();
+  searchInputEl.select();
+  return true;
+}
+
+function copyCurrentUrlShortcut() {
+  if (!selectedImageSrc) return false;
+  copyTextToClipboard(selectedImageSrc).then((ok) => {
+    setStatusMessage(ok ? "Image URL copied." : "Could not copy image URL.");
+  });
+  return true;
+}
+
+function openCurrentImageShortcut() {
+  if (!selectedImageSrc) return false;
+  window.open(selectedImageSrc, "_blank", "noopener");
+  return true;
+}
+
+// Returns false when the key had no effect, so the browser default still applies.
+function runShortcutAction(action, event) {
+  const PAGE = 10;
+  const END = Number.MAX_SAFE_INTEGER;
+  switch (action) {
+    case "escape": handleShortcutEscape(event); return true;
+    case "nextImage": selectAdjacentImage(1); return true;
+    case "prevImage": selectAdjacentImage(-1); return true;
+    case "firstImage": selectAdjacentImage(-END); return true;
+    case "lastImage": selectAdjacentImage(END); return true;
+    case "pageDown": selectAdjacentImage(PAGE); return true;
+    case "pageUp": selectAdjacentImage(-PAGE); return true;
+    case "scopeHistogram": return requestScopeChange("histogram");
+    case "scopeWaveform": return requestScopeChange("waveform");
+    case "scopeVectorscope": return requestScopeChange("vectorscope");
+    case "nextScope": return cycleScope(1);
+    case "prevScope": return cycleScope(-1);
+    case "fullscreenImage": return toggleFullscreenImageShortcut();
+    case "fullscreenScope": return toggleFullscreenScopeShortcut();
+    case "nextPreviewMode": return cyclePreviewModeShortcut(1);
+    case "prevPreviewMode": return cyclePreviewModeShortcut(-1);
+    case "focusSearch": return focusSearchShortcut();
+    case "toggleVariants": return toggleVariantsShortcut();
+    case "cycleSort": return cycleSortShortcut();
+    case "openImage": return openCurrentImageShortcut();
+    case "copyUrl": return copyCurrentUrlShortcut();
+    case "downloadVisible": downloadAllImages(); return true;
+    case "rescan": scanNow(); return true;
+    case "toggleHelp": toggleShortcutHelp(); return true;
+    default: return false;
+  }
 }
 
 function toggleOverlay() {
