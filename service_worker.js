@@ -37,24 +37,45 @@ chrome.runtime.onStartup.addListener(() => {
   ensureImageContextMenu();
 });
 
+// R9: after an extension update/reload, tabs opened before it have no live content
+// script, so sendMessage fails with "Receiving end does not exist". Inject the manifest's
+// content scripts and CSS into that tab once, then retry. Pages where injection is not
+// allowed (chrome://, the Web Store, PDF viewer) still fail; that error is logged only.
+function isMissingReceiver(error) {
+  return /Receiving end does not exist|Could not establish connection/i.test(String(error?.message || error));
+}
+async function injectContentScripts(tabId) {
+  const scripts = chrome.runtime.getManifest().content_scripts || [];
+  for (const entry of scripts) {
+    if (entry.css?.length) await chrome.scripting.insertCSS({ target: { tabId }, files: entry.css });
+    if (entry.js?.length) await chrome.scripting.executeScript({ target: { tabId }, files: entry.js });
+  }
+}
+async function sendToTab(tabId, message) {
+  try {
+    return await chrome.tabs.sendMessage(tabId, message);
+  } catch (error) {
+    if (!isMissingReceiver(error) || !chrome.scripting) throw error;
+    await injectContentScripts(tabId);
+    return chrome.tabs.sendMessage(tabId, message);
+  }
+}
+
 chrome.action.onClicked.addListener(async (tab) => {
   if (!tab?.id) return;
   try {
-    await chrome.tabs.sendMessage(tab.id, { type: "TOGGLE_IMAGE_META_OVERLAY" });
-  } catch {
-    // Ignore tabs where content script is unavailable.
+    await sendToTab(tab.id, { type: "TOGGLE_IMAGE_META_OVERLAY" });
+  } catch (error) {
+    console.warn("Image Metadata Viewer is unavailable on this tab:", String(error));
   }
 });
 
 chrome.contextMenus.onClicked.addListener(async (info, tab) => {
   if (info.menuItemId !== IMAGE_MENU_ID || !info.srcUrl || !tab?.id) return;
   try {
-    await chrome.tabs.sendMessage(tab.id, {
-      type: "OPEN_IMAGE_META_OVERLAY",
-      srcUrl: info.srcUrl
-    });
-  } catch {
-    // Ignore tabs where content script is unavailable.
+    await sendToTab(tab.id, { type: "OPEN_IMAGE_META_OVERLAY", srcUrl: info.srcUrl });
+  } catch (error) {
+    console.warn("Image Metadata Viewer is unavailable on this tab:", String(error));
   }
 });
 
