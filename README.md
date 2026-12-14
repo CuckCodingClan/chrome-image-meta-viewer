@@ -139,7 +139,7 @@ scanner discovery against actual willhaben markup; it does not exercise the live
 1. Open `chrome://extensions` and enable **Developer mode**.
 2. Choose **Load unpacked** and select this project directory (the directory containing `manifest.json`).
 3. If already installed, click **Reload** on Image Metadata Viewer and reload the web page to replace old content scripts.
-4. Confirm the extension version is **2026.11.2.4**, then click its toolbar button or use the image context menu.
+4. Confirm the extension version is **2026.12.14.1**, then click its toolbar button or use the image context menu.
 
 The canonical local branch is `master`. No build or package installation is required.
 
@@ -150,7 +150,7 @@ are intentionally rejected with an instruction to export fewer images.
 
 ## CalVer and scope-transition release
 
-- Current version: **2026.11.2.4**.
+- Current version: **2026.12.14.1**.
 - Version format: `YYYY.M.D.revision` (local release date, no leading zeros for Chrome's numeric manifest components). Increment revision for another release on the same day; reset revision to 1 on a new date.
 - Preserve the previous preview and scope pixels while the next image decodes; do not dim the whole details panel while fetching.
 - Scope animation remains a histogram morph or waveform/vectorscope blend; HQ refinement must not interrupt the transition.
@@ -190,6 +190,8 @@ Waveform/vectorscope release verification: **48 regression tests passed**, all 1
 - Hot detail responses avoid repeated extension IPC; cache is bounded to 24 MiB,
   32 entries and 60 seconds. Transient failures are not cached.
 - List rendering reuses existing rows/thumbnails; offscreen rows skip layout/paint.
+- `node tests/browser-features.cjs` click-tests fielded search, multi-select with the
+  selection bar, click-to-copy, keyboard shortcuts/help and preference restore after reload.
 - `node tests/browser-performance.cjs` measures the real unpacked extension with
   three generated 3840×2561 JPEGs and a controlled 20 ms metadata response delay.
   It checks scope width with and without overflowing metadata and measures
