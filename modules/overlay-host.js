@@ -135,6 +135,7 @@
     layer.className = "imv-top-layer";
     layer.setAttribute("aria-label", "Image Metadata Viewer");
     shadow.appendChild(layer);
+    lockWheel(layer);
     const styles = loadedStyles;
     applyStyles(doc, shadow, styles);
     if (!styles) {
@@ -145,6 +146,39 @@
         .catch(reveal);
     }
     return { host, shadow, layer };
+  }
+
+  // Scroll lock without touching page styles: a wheel over the overlay that no
+  // overlay scroller can take is cancelled, so it never chains to the page.
+  function canScroll(el, dx, dy) {
+    const view = el.ownerDocument?.defaultView || global;
+    let style;
+    try { style = view.getComputedStyle(el); } catch { return false; }
+    if (dy) {
+      const oy = style.overflowY;
+      if ((oy === "auto" || oy === "scroll") && el.scrollHeight > el.clientHeight + 1) {
+        if (dy < 0 ? el.scrollTop > 0 : el.scrollTop + el.clientHeight < el.scrollHeight - 1) return true;
+      }
+    }
+    if (dx) {
+      const ox = style.overflowX;
+      if ((ox === "auto" || ox === "scroll") && el.scrollWidth > el.clientWidth + 1) {
+        if (dx < 0 ? el.scrollLeft > 0 : el.scrollLeft + el.clientWidth < el.scrollWidth - 1) return true;
+      }
+    }
+    return false;
+  }
+
+  function lockWheel(layer) {
+    layer.addEventListener("wheel", (event) => {
+      if (event.defaultPrevented || event.ctrlKey) return;
+      const path = typeof event.composedPath === "function" ? event.composedPath() : [];
+      for (const node of path) {
+        if (node === layer) break;
+        if (node?.nodeType === 1 && canScroll(node, event.deltaX, event.deltaY)) return;
+      }
+      event.preventDefault();
+    }, { passive: false });
   }
 
   // Top layer: a modal dialog paints above page modals and fullscreen elements
