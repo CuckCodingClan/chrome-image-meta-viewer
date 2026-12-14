@@ -31,6 +31,16 @@
     return "";
   })();
 
+  const OVERLAY_ROOT_ID = "imv-overlay-root";
+
+  function isInsideSubtree(container, el) {
+    try {
+      return Boolean(container && el && typeof container.contains === "function" && container.contains(el));
+    } catch {
+      return false;
+    }
+  }
+
   function safeAbsoluteUrl(urlText, baseHref) {
     try {
       return new URL(urlText, baseHref).href;
@@ -367,7 +377,19 @@
       const addImageInRoot = (src, alt = "", width = 0, height = 0, kind = "img") =>
         addImage(src, alt, width, height, kind, rootBase);
       const elements = root.querySelectorAll("*");
+      // The extension's own overlay (previews, fullscreen copies, thumbnails) is
+      // never page content. Ancestors precede descendants in document order, so
+      // remember the overlay root and skip everything it contains.
+      let skippedSubtree = null;
       for (const el of elements) {
+        if (skippedSubtree) {
+          if (isInsideSubtree(skippedSubtree, el)) continue;
+          skippedSubtree = null;
+        }
+        if (el.id === OVERLAY_ROOT_ID) {
+          skippedSubtree = el;
+          continue;
+        }
         const tag = String(el.tagName || "").toLowerCase();
         if (tag === "img") {
           const candidates = collectImgCandidates(el);
