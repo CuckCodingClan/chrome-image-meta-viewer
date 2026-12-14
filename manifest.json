@@ -38,6 +38,7 @@
         "modules/search-query.js",
         "modules/selection.js",
         "modules/shortcuts.js",
+        "modules/export-progress.js",
         "content.js"
       ],
       "run_at": "document_idle"
