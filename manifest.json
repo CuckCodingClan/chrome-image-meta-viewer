@@ -5,7 +5,8 @@
   "description": "View basic metadata and EXIF for images on a page.",
   "permissions": [
     "contextMenus",
-    "downloads"
+    "downloads",
+    "storage"
   ],
   "host_permissions": [
     "<all_urls>"
@@ -32,6 +33,7 @@
         "modules/scope-gpu.js",
         "modules/scopes.js",
         "modules/preview-modes.js",
+        "modules/prefs.js",
         "content.js"
       ],
       "run_at": "document_idle"

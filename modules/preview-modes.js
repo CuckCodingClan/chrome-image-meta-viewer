@@ -240,6 +240,9 @@
   global.ImageMetaPreviewModes = {
     createControls,
     getMode: () => selectedPreviewMode,
+    setMode: (mode) => {
+      if (PREVIEW_MODES.includes(mode)) selectedPreviewMode = mode;
+    },
     getModeLabel: () => getModeLabel(selectedPreviewMode),
     isAlphaMode: () => selectedPreviewMode === "alpha",
     renderToCanvas

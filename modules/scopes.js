@@ -1188,7 +1188,13 @@
     return scopeCard;
   }
 
+  function setScopeType(type) {
+    if (type === "histogram" || type === "waveform" || type === "vectorscope") selectedScopeType = type;
+  }
+
   global.ImageMetaScopes = {
-    createScopeCard
+    createScopeCard,
+    getScopeType: () => selectedScopeType,
+    setScopeType
   };
 })(globalThis);

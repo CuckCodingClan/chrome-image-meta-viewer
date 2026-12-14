@@ -2191,6 +2191,7 @@ function closeOverlay() {
   if (!overlayRoot || overlayClosing) return;
 
   closeFullscreenImage();
+  imvPrefsSaver?.flush();
   metadataQueue.clear();
   colorAnalysisQueue.clear();
   // Invalidate pending work immediately, not after the closing animation.
@@ -2452,12 +2453,14 @@ function openOverlay(initialSelectedSrc) {
         listTypeFilters.clear();
         listTypeFilters.add(key);
       }
+      rememberTypeFilters(!ctrlMulti);
       renderList(lastScannedImages, selectedImageSrc);
     });
 
     btn.addEventListener("dblclick", (event) => {
       event.preventDefault();
       resetAllTypeFilters();
+      rememberTypeFilters(false);
       renderList(lastScannedImages, selectedImageSrc);
     });
     filterButtons.set(key, btn);
@@ -2480,6 +2483,7 @@ function openOverlay(initialSelectedSrc) {
 
   body.appendChild(listEl);
   body.appendChild(detailsEl);
+  setupPrefsHooks(overlayRoot, body);
 
   panelEl.appendChild(header);
   panelEl.appendChild(body);
@@ -2533,19 +2537,133 @@ function openOverlay(initialSelectedSrc) {
   scanNow(initialSelectedSrc);
 }
 
+// --- Saved preferences (modules/prefs.js, chrome.storage.local "imvPrefs") ---
+const imvPrefs = globalThis.ImageMetaPrefs || null;
+const imvPrefsStorage = globalThis.chrome?.storage?.local || null;
+const imvPrefsSaver = imvPrefs && imvPrefsStorage ? imvPrefs.createDebouncedSaver(imvPrefsStorage) : null;
+const IMV_PREFS_LOAD_TIMEOUT_MS = 400;
+let imvPrefsLoading = false;
+let imvPrefsPendingSrc;
+let savedTypeFilters = null;
+let listColumnWidth = imvPrefs?.DEFAULTS?.listWidth || 340;
+let savedSearchQueryText = null;
+
+function collectPrefs() {
+  return {
+    listSortKey,
+    listSearchMode,
+    listSearchQuery: searchInputEl ? String(searchInputEl.value || "") : listSearchQuery,
+    listTypeFilters: savedTypeFilters || Array.from(listTypeFilters),
+    showImageVariants,
+    scopeType: scopes?.getScopeType?.(),
+    previewMode: previewModes?.getMode?.(),
+    listWidth: listColumnWidth
+  };
+}
+
+function schedulePrefsSave() {
+  imvPrefsSaver?.schedule(collectPrefs);
+}
+
+function rememberTypeFilters(exclusive) {
+  if (!imvPrefs) return;
+  savedTypeFilters = imvPrefs.nextTypeFilters(savedTypeFilters, listTypeFilters, availableFilterTypes, exclusive);
+}
+
+function applyPrefsToState(prefs) {
+  listSortKey = prefs.listSortKey;
+  listSearchMode = prefs.listSearchMode;
+  listSearchQuery = prefs.listSearchQuery.trim().toLowerCase();
+  savedSearchQueryText = prefs.listSearchQuery;
+  listTypeFilters.clear();
+  for (const type of prefs.listTypeFilters) listTypeFilters.add(type);
+  savedTypeFilters = prefs.listTypeFilters.slice();
+  showImageVariants = prefs.showImageVariants;
+  scopes?.setScopeType?.(prefs.scopeType);
+  previewModes?.setMode?.(prefs.previewMode);
+  listColumnWidth = prefs.listWidth;
+}
+
+// Loads prefs before the overlay is built so the first renderList already uses them.
+function openOverlayWithPrefs(initialSelectedSrc) {
+  if (!imvPrefsSaver) {
+    openOverlay(initialSelectedSrc);
+    return;
+  }
+  imvPrefsPendingSrc = initialSelectedSrc || imvPrefsPendingSrc;
+  if (imvPrefsLoading) return;
+  imvPrefsLoading = true;
+  const timeout = new Promise((resolve) => setTimeout(() => resolve(null), IMV_PREFS_LOAD_TIMEOUT_MS));
+  Promise.race([imvPrefs.load(imvPrefsStorage), timeout])
+    .then((prefs) => {
+      if (!prefs) return;
+      applyPrefsToState(prefs);
+      imvPrefsSaver.markSaved(prefs);
+    })
+    .catch(() => {})
+    .finally(() => {
+      imvPrefsLoading = false;
+      const src = imvPrefsPendingSrc;
+      imvPrefsPendingSrc = undefined;
+      if (!overlayRoot) openOverlay(src);
+    });
+}
+
+function setupPrefsHooks(root, body) {
+  body.style.setProperty("--imv-list-width", `${listColumnWidth}px`);
+  // Show the query as typed; listSearchQuery holds the lowercased match form.
+  if (searchInputEl && savedSearchQueryText !== null) searchInputEl.value = savedSearchQueryText;
+  savedSearchQueryText = null;
+  // Capture phase: the panel stops click propagation. State is read when the save timer fires.
+  for (const type of ["click", "change", "input"]) {
+    root.addEventListener(type, schedulePrefsSave, true);
+  }
+
+  const handle = document.createElement("div");
+  handle.className = "imv-list-resizer";
+  handle.setAttribute("role", "separator");
+  handle.setAttribute("aria-orientation", "vertical");
+  handle.setAttribute("aria-label", "Resize image list");
+  handle.title = "Drag to resize the list";
+  let drag = null;
+  handle.addEventListener("pointerdown", (event) => {
+    if (event.button !== 0) return;
+    event.preventDefault();
+    drag = { startX: event.clientX, startWidth: listColumnWidth };
+    handle.setPointerCapture?.(event.pointerId);
+    body.classList.add("is-resizing");
+  });
+  handle.addEventListener("pointermove", (event) => {
+    if (!drag) return;
+    const clamp = imvPrefs?.clampListWidth || ((v) => Math.max(220, Math.min(640, Math.round(v))));
+    listColumnWidth = clamp(drag.startWidth + event.clientX - drag.startX);
+    body.style.setProperty("--imv-list-width", `${listColumnWidth}px`);
+  });
+  const endDrag = (event) => {
+    if (!drag) return;
+    drag = null;
+    handle.releasePointerCapture?.(event.pointerId);
+    body.classList.remove("is-resizing");
+    schedulePrefsSave();
+  };
+  handle.addEventListener("pointerup", endDrag);
+  handle.addEventListener("pointercancel", endDrag);
+  body.appendChild(handle);
+}
+
 function toggleOverlay() {
   if (overlayRoot) {
     closeOverlay();
     return;
   }
-  openOverlay();
+  openOverlayWithPrefs();
 }
 
 function openOverlayForImage(srcUrl) {
   if (!srcUrl) return;
 
   if (!overlayRoot) {
-    openOverlay(srcUrl);
+    openOverlayWithPrefs(srcUrl);
     return;
   }
 
