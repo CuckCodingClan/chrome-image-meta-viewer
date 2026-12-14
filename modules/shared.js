@@ -61,7 +61,35 @@
       .filter((value) => value != null && value !== "")
       .join(" ");
 
-    return { date, copyright, fileType, width, height, fileSize, searchableFields };
+    const firstValue = (value) => (Array.isArray(value) ? value[0] : value);
+    const toNumber = (value) => {
+      const num = Number(firstValue(value));
+      return Number.isFinite(num) && num > 0 ? num : 0;
+    };
+    const toText = (value) => (value == null ? "" : Array.isArray(value) ? value.filter((v) => v != null).join(", ") : String(value).trim());
+
+    return {
+      date,
+      copyright,
+      fileType,
+      width,
+      height,
+      fileSize,
+      searchableFields,
+      // Separate fields for fielded list search (modules/search-query.js).
+      loaded: true,
+      make: toText(exif.Make),
+      model: toText(exif.Model),
+      lens: toText(exif.LensModel) || toText(exif.LensMake),
+      iso: toNumber(exif.ISOSpeedRatings),
+      fNumber: toNumber(exif.FNumber),
+      exposureTime: toNumber(exif.ExposureTime),
+      focalLength: toNumber(exif.FocalLength),
+      artist: toText(exif.Artist) || toText(xmpFields.creator) || toText(iptcFields.creator),
+      software: toText(exif.Software),
+      title: toText(xmpFields.title) || toText(iptcFields.title),
+      keywords: toText(xmpFields.keywords) || toText(iptcFields.keywords)
+    };
   }
 
   function formatValue(value) {
