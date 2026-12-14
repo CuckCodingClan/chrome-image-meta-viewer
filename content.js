@@ -2717,6 +2717,32 @@ function closeOverlay() {
   }
   overlayDetachObserver?.disconnect?.();
   overlayDetachObserver = null;
+  restorePageFocus();
+}
+
+// Page element that had focus before the overlay opened; refocused on close.
+let pageFocusBeforeOverlay = null;
+
+// Takes focus away from the page (a focused page input would otherwise eat the
+// shortcuts and receive j/k/arrow keystrokes) and puts it on the panel.
+function focusOverlayPanel() {
+  const active = document.activeElement;
+  if (active && active !== document.body && active !== document.documentElement && !overlayRoot?.contains?.(active)) {
+    pageFocusBeforeOverlay = active;
+    try { active.blur?.(); } catch { /* ignore */ }
+  }
+  if (!panelEl) return;
+  panelEl.tabIndex = -1;
+  try { panelEl.focus({ preventScroll: true }); } catch { /* ignore */ }
+}
+
+function restorePageFocus() {
+  const previous = pageFocusBeforeOverlay;
+  pageFocusBeforeOverlay = null;
+  if (!previous?.isConnected) return;
+  const active = document.activeElement;
+  if (active && active !== document.body && active !== document.documentElement && !overlayRoot?.contains?.(active)) return;
+  try { previous.focus?.({ preventScroll: true }); } catch { /* ignore */ }
 }
 
 function openOverlay(initialSelectedSrc) {
@@ -2982,21 +3008,34 @@ function openOverlay(initialSelectedSrc) {
   overlayRoot.appendChild(panelEl);
   document.documentElement.appendChild(overlayRoot);
   watchOverlayDetach();
+  focusOverlayPanel();
   requestAnimationFrame(() => {
     if (overlayRoot) overlayRoot.classList.add("is-open");
   });
 
   overlayKeyHandler = (event) => {
     if (handleOverlayDetached()) return;
+    const insideOverlay = Boolean(overlayRoot && event.target && overlayRoot.contains?.(event.target));
     const action = globalThis.ImageMetaShortcuts?.resolveShortcut?.({
       key: event.key,
       shiftKey: event.shiftKey,
       ctrlKey: event.ctrlKey,
       metaKey: event.metaKey,
       altKey: event.altKey,
-      typing: isShortcutTypingTarget(event.target)
+      // Page inputs behind the backdrop never count as typing targets.
+      typing: insideOverlay && isShortcutTypingTarget(event.target)
     });
-    if (!action) return;
+    // A page input behind the backdrop (focused again by the page) must not
+    // receive typing while the overlay is open.
+    const pageTyping = !insideOverlay && isShortcutTypingTarget(event.target) &&
+      !event.ctrlKey && !event.metaKey && !event.altKey;
+    if (!action) {
+      if (pageTyping) {
+        event.preventDefault();
+        event.stopPropagation();
+      }
+      return;
+    }
     if (event.repeat && !globalThis.ImageMetaShortcuts?.isRepeatableAction?.(action)) {
       // Held key: swallow the repeats so they neither re-run the action nor
       // reach the page.
@@ -3004,7 +3043,7 @@ function openOverlay(initialSelectedSrc) {
       event.stopPropagation();
       return;
     }
-    if (runShortcutAction(action, event) !== false) {
+    if (runShortcutAction(action, event) !== false || pageTyping) {
       event.preventDefault();
       event.stopPropagation();
     }

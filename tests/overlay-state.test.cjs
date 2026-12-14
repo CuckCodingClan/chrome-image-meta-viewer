@@ -114,3 +114,25 @@ test('no overlay on SVG/XML documents (R19)', () => {
   assert.equal(run('overlayKeyHandler'), null);
 });
 
+
+test('opening blurs a focused page input and focuses the panel; page inputs get no keystrokes (R11)', async () => {
+  const { run, document } = loadContent({ images: [img(1), img(2)] });
+  const pageInput = document.createElement('input');
+  document.body.appendChild(pageInput);
+  pageInput.focus();
+  run('openOverlay()');
+  await tick(5);
+  assert.equal(document.activeElement, run('panelEl'));
+  assert.equal(run('panelEl.tabIndex'), -1);
+  // Even if the page re-focuses its input, j navigates and does not type.
+  const j = document.dispatch('keydown', { key: 'j', target: pageInput });
+  assert.equal(j.defaultPrevented, true);
+  assert.equal(run('selectedImageSrc'), 'https://example.test/img-2.jpg');
+  const x = document.dispatch('keydown', { key: 'x', target: pageInput });
+  assert.equal(x.defaultPrevented, true, 'unbound keys do not reach page inputs either');
+  // The overlay's own search box still types.
+  const s = document.dispatch('keydown', { key: 'j', target: run('searchInputEl') });
+  assert.equal(s.defaultPrevented, false);
+  run('closeOverlay()');
+  assert.equal(document.activeElement, pageInput, 'focus returns to the page on close');
+});
