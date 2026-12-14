@@ -78,7 +78,16 @@ test('controller disables tracked buttons, shows progress, restores label/state 
 });
 
 function img(i) { return { src: `https://example.test/img-${i}.jpg`, width: 10, height: 10, sourceKind: 'img' }; }
-const findButton = (document, text) => document.documentElement.querySelectorAll('button').find((b) => b.textContent === text);
+// The overlay renders inside the host's shadow root (R10); search there and in the document.
+const findButton = (document, text) => {
+  const host = document.documentElement.querySelectorAll('#imv-overlay-host')[0];
+  const scopes = [host?.shadowRoot, document.documentElement].filter(Boolean);
+  for (const scope of scopes) {
+    const hit = scope.querySelectorAll('button').find((b) => b.textContent === text);
+    if (hit) return hit;
+  }
+  return undefined;
+};
 
 test('content.js: Download All shows progress, is disabled, then shows the grouped outcome', async () => {
   let release, request;

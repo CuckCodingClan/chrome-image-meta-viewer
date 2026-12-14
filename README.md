@@ -128,6 +128,16 @@ same-name resources, metadata rendering and close/reopen without page errors.
 The separate opt-in live test (`node tests/willhaben-live.cjs [listing URL]`) verifies
 scanner discovery against actual willhaben markup; it does not exercise the live overlay.
 
+`node tests/browser-sw.cjs` checks the service worker in Chromium against a local server:
+list prefix fetches (a Range server sends only the first 64 KiB, and a server that ignores
+Range sees its connection closed after the header), ZIP export through Download All
+(entry names, skipped HTML and 404 images, progress messages, a second export refused),
+and re-injection into a tab left over from before an extension reload. It turns on
+developer mode in the test profile (otherwise a reloaded unpacked extension stays disabled).
+`IMV_SW_ONLY=a|b|c` runs one scenario, and `IMV_JPEG_FIXTURES` points to a folder with
+`Landscape_6.jpg` and `Portrait_1.jpg`. The worker exposes its toolbar and context-menu
+handlers as `globalThis.imvClickHandlers` because headless tests can't click either.
+
 ### Remaining reliability work
 - [x] Cap total ZIP size at 16 MiB including summaries/headers, with a separate 1 MiB metadata working limit; abort clearly on overflow. The documented 192 MiB working-memory budget is an estimate, not a browser heap guarantee.
 - [x] Bound metadata hydration to four requests and color analysis to two tasks; use 512-entry LRU caches and cancel queued work on close.
@@ -229,7 +239,8 @@ Waveform/vectorscope release verification: **48 regression tests passed**, all 1
 - Page-created `blob:` URLs can't be read by the extension service worker; they are
   reported as unsupported. The service worker can't send the page's Referer either.
 - After an extension update, the toolbar button and context menu re-inject the content
-  scripts into tabs that were open before (`scripting` permission).
+  scripts into tabs that were open before (`scripting` permission). An overlay left on the
+  page by the previous version's script is removed first, so only one overlay opens.
 - Scopes and preview never keep showing the previous image when the new image's pixels cannot be read
   (cross-origin, over 12 MiB, non-`image/*` type, HTTP error, CSP). The stale frame is cleared and dimmed, and a
   note says `Pixels unavailable: <reason>`. Pixel preview modes fall back to the plain image and say why.

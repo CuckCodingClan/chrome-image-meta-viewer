@@ -44,8 +44,17 @@ chrome.runtime.onStartup.addListener(() => {
 function isMissingReceiver(error) {
   return /Receiving end does not exist|Could not establish connection/i.test(String(error?.message || error));
 }
+// The tab may still show an overlay built by the orphaned script of the previous version.
+// It no longer works and the new script cannot see it, so remove it first: the old
+// script's detach observer then runs its own teardown (key handler, focus), and the click
+// opens exactly one fresh overlay.
+function removeStaleOverlays() {
+  // Current versions render inside #imv-overlay-host (shadow root); older ones used #imv-overlay-root.
+  for (const el of document.querySelectorAll("#imv-overlay-host, #imv-overlay-root")) el.remove();
+}
 async function injectContentScripts(tabId) {
   const scripts = chrome.runtime.getManifest().content_scripts || [];
+  await chrome.scripting.executeScript({ target: { tabId }, func: removeStaleOverlays });
   for (const entry of scripts) {
     if (entry.css?.length) await chrome.scripting.insertCSS({ target: { tabId }, files: entry.css });
     if (entry.js?.length) await chrome.scripting.executeScript({ target: { tabId }, files: entry.js });
@@ -61,23 +70,29 @@ async function sendToTab(tabId, message) {
   }
 }
 
-chrome.action.onClicked.addListener(async (tab) => {
+async function onActionClicked(tab) {
   if (!tab?.id) return;
   try {
     await sendToTab(tab.id, { type: "TOGGLE_IMAGE_META_OVERLAY" });
   } catch (error) {
     console.warn("Image Metadata Viewer is unavailable on this tab:", String(error));
   }
-});
+}
 
-chrome.contextMenus.onClicked.addListener(async (info, tab) => {
+async function onContextMenuClicked(info, tab) {
   if (info.menuItemId !== IMAGE_MENU_ID || !info.srcUrl || !tab?.id) return;
   try {
     await sendToTab(tab.id, { type: "OPEN_IMAGE_META_OVERLAY", srcUrl: info.srcUrl });
   } catch (error) {
     console.warn("Image Metadata Viewer is unavailable on this tab:", String(error));
   }
-});
+}
+
+chrome.action.onClicked.addListener(onActionClicked);
+chrome.contextMenus.onClicked.addListener(onContextMenuClicked);
+// Browser tests cannot click the toolbar button or a context menu item headlessly; they
+// call the same handlers through this object (tests/browser-sw.cjs).
+globalThis.imvClickHandlers = { onActionClicked, onContextMenuClicked };
 
 function headersToObject(headers) {
   const obj = {};
