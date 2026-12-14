@@ -1290,11 +1290,7 @@ function syncFullscreenOverlay(imgSrc, imgAlt, scopeCanvas) {
   if (!fullscreenImageOverlayEl) return;
   const key = fullscreenImageOverlayEl.dataset.fullscreenKey || "image";
   if (key === "image") {
-    const fullImg = fullscreenImageOverlayEl.querySelector(".imv-fullscreen-image");
-    if (!fullImg) return;
-    fullImg.src = imgSrc;
-    fullImg.alt = imgAlt || "Image preview";
-    fullscreenImageOverlayEl.dataset.srcAbs = safeAbsoluteUrl(imgSrc);
+    refreshFullscreenImageFromCanvas(detailsEl?.querySelector?.(".imv-preview-canvas"), imgAlt);
     return;
   }
   if (key === "scope") {
@@ -1303,30 +1299,49 @@ function syncFullscreenOverlay(imgSrc, imgAlt, scopeCanvas) {
   }
 }
 
-function toggleFullscreenImage(srcUrl, altText = "Image preview") {
-  const nextSrc = safeAbsoluteUrl(srcUrl);
-  if (!nextSrc) return;
+// Copies the rendered preview canvas into the fullscreen view. A canvas copy is a
+// cheap GPU blit and also works for tainted (cross-origin) canvases, where
+// toDataURL would throw; a synchronous PNG encode of a 2400 px canvas is avoided.
+function copyCanvasInto(source, target) {
+  if (!source || !target) return false;
+  const w = Math.max(1, source.width || 1);
+  const h = Math.max(1, source.height || 1);
+  if (target.width !== w) target.width = w;
+  if (target.height !== h) target.height = h;
+  const ctx = target.getContext("2d");
+  if (!ctx) return false;
+  ctx.clearRect(0, 0, w, h);
+  try { ctx.drawImage(source, 0, 0); } catch { return false; }
+  return true;
+}
 
-  if (
-    fullscreenImageOverlayEl &&
-    fullscreenImageOverlayEl.dataset.srcAbs === nextSrc
-  ) {
+function refreshFullscreenImageFromCanvas(previewCanvas, altText) {
+  if (!fullscreenImageOverlayEl || fullscreenImageOverlayEl.dataset.fullscreenKey !== "image") return;
+  if (!previewCanvas) return;
+  const target = fullscreenImageOverlayEl.querySelector(".imv-fullscreen-image");
+  if (!target) return;
+  copyCanvasInto(previewCanvas, target);
+  if (altText) target.setAttribute("aria-label", altText);
+}
+
+function toggleFullscreenImage(previewCanvas, altText = "Image preview") {
+  if (fullscreenImageOverlayEl && fullscreenImageOverlayEl.dataset.fullscreenKey === "image") {
     closeFullscreenImage();
     return;
   }
 
   closeFullscreenImage();
-  if (!overlayRoot) return;
+  if (!overlayRoot || !previewCanvas) return;
 
   const fs = document.createElement("div");
   fs.className = "imv-fullscreen-image-overlay";
   fs.dataset.fullscreenKey = "image";
-  fs.dataset.srcAbs = nextSrc;
 
-  const img = document.createElement("img");
+  const img = document.createElement("canvas");
   img.className = "imv-fullscreen-image";
-  img.src = srcUrl;
-  img.alt = altText || "Image preview";
+  img.setAttribute("role", "img");
+  img.setAttribute("aria-label", altText || "Image preview");
+  copyCanvasInto(previewCanvas, img);
   fs.appendChild(img);
 
   fs.addEventListener("click", closeFullscreenImage);
@@ -1681,12 +1696,12 @@ function renderMetadata(img, meta) {
     previewMedia.classList.toggle("is-alpha-mode", previewModes?.isAlphaMode?.() || false);
     if (!ok) return;
     previewCanvas.dataset.previewMode = mode;
+    refreshFullscreenImageFromCanvas(previewCanvas, `${preview.alt} (${previewModes?.getModeLabel?.() || "Normal"})`);
   };
   preview.addEventListener("load", applyPreviewMode);
   const previewModeControls = previewModes?.createControls?.(document, chrome.runtime, () => applyPreviewMode()) || document.createElement("div");
   previewCanvas.addEventListener("click", () => {
-    const dataUrl = previewCanvas.toDataURL("image/png");
-    toggleFullscreenImage(dataUrl, `${preview.alt} (${previewModes?.getModeLabel?.() || "Normal"})`);
+    toggleFullscreenImage(previewCanvas, `${preview.alt} (${previewModes?.getModeLabel?.() || "Normal"})`);
   });
   previewMedia.appendChild(previewCanvas);
   previewMedia.appendChild(previewModeControls);
