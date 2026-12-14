@@ -80,9 +80,16 @@ function zipEntrySize(name, dataSize) {
   return 76 + 2 * new TextEncoder().encode(name).length + dataSize;
 }
 
+// R16: the worker fetches with the extension's origin. Page-created blob: URLs belong to
+// the page's origin/partition and cannot be read here, so report them clearly instead of
+// a generic network error (reading them needs a page-side fetch in the content script).
+// The Referer header is forbidden for fetch(); the worker can only set `referrer` to its
+// own origin, so hotlink-protected hosts still see no page Referer.
+const BLOB_UNSUPPORTED = "blob: URLs created by the page cannot be read by the extension service worker.";
 async function fetchBytes(url, exportRemaining = Infinity) {
   const parsed = new URL(url);
-  if (!["https:", "http:", "data:", "blob:"].includes(parsed.protocol)) {
+  if (parsed.protocol === "blob:") throw new Error(BLOB_UNSUPPORTED);
+  if (!["https:", "http:", "data:"].includes(parsed.protocol)) {
     throw new Error("Unsupported image URL protocol.");
   }
   const controller = new AbortController();
@@ -683,8 +690,15 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
             continue;
           }
 
-          // R21: extension from the sniffed format (or content type), capped and unique.
+          // R16: never pack an HTML login wall or soft-404 as an image.
           const sniff = sniffExportBody(new Uint8Array(buf), metadataItem.fetchInfo.contentType);
+          if (!sniff.ok) {
+            failed += 1;
+            metadataItem.error = sniff.reason;
+            addMetadataRow(metadataItem);
+            continue;
+          }
+          // R21: extension from the sniffed format (or content type), capped and unique.
           fileName = makeEntryName(src, i, sniff.ext, usedNames);
           metadataItem.fileName = fileName;
           metadataItem.exif = await parseExifFromArrayBuffer(buf);

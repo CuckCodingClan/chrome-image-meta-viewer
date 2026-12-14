@@ -82,3 +82,26 @@ test('R21 exported archive: names from sniffed bytes, unique, valid central dire
     if (e.code !== 'ENOENT') throw e; // unzip not installed: central directory already validated
   }
 });
+
+test('R16 non-image bodies (200 text/html, JSON) are skipped with a reason; blob: is reported as unsupported', async () => {
+  const w = await exportWorker({
+    'https://cdn.test/ok.jpg': { body: JPEG, headers: { 'content-type': 'image/jpeg' } },
+    'https://cdn.test/login.jpg': { body: HTML, headers: { 'content-type': 'text/html; charset=utf-8' } },
+    'https://cdn.test/lying.jpg': { body: HTML, headers: { 'content-type': 'image/jpeg' } },
+    'https://cdn.test/api.png': { body: Buffer.from('{"error":1}'), headers: { 'content-type': 'application/json' } },
+    'https://cdn.test/svg': { body: Buffer.from('<?xml version="1.0"?><svg xmlns="http://www.w3.org/2000/svg"/>'), headers: { 'content-type': 'image/svg+xml' } }
+  });
+  const srcs = ['ok.jpg', 'login.jpg', 'lying.jpg', 'api.png', 'svg'].map((n) => `https://cdn.test/${n}`);
+  const result = await w.exportZip([...srcs, 'blob:https://page.test/0b1c'].map((src) => ({ src })));
+  assert.equal(result.started, 2, JSON.stringify(result));
+  assert.equal(result.failed, 4);
+  const entries = w.zipOf();
+  assert.deepEqual(entries.map((e) => e.name).slice(0, 2), ['001_ok.jpg', '005_svg.svg']);
+  const items = summaryOf(entries).items;
+  assert.match(items[1].error, /Not an image \(text\/html\)/);
+  assert.match(items[2].error, /Not an image \(image\/jpeg\)/);
+  assert.match(items[3].error, /Not an image \(application\/json\)/);
+  assert.match(items[5].error, /blob: URLs created by the page cannot be read/);
+  assert.equal(sniffExportBody(new Uint8Array(0), 'image/png').ok, false);
+  assert.equal(sniffExportBody(new Uint8Array([1, 2, 3]), 'image/x-unknown').ext, 'xunkn');
+});

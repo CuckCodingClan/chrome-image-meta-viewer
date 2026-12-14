@@ -139,7 +139,9 @@ test('ZIP export includes summaries in its limit and still downloads small archi
 });
 
 test('ZIP summary bytes can push otherwise fitting image data over aggregate cap', async () => {
-  const {ctx, listener} = await worker(async () => new Response(new Uint8Array(16 * 1024 * 1024 - 200)));
+  // PNG signature: since R16 the export rejects bodies that are not images.
+  const body = new Uint8Array(16 * 1024 * 1024 - 200); body.set([137,80,78,71,13,10,26,10]);
+  const {ctx, listener} = await worker(async () => new Response(body));
   let downloads = 0;
   ctx.chrome.downloads = {download: async () => {downloads++;}};
   vm.runInContext('arrayBufferToBase64 = () => {throw new Error("base64 must not run");}', ctx);
