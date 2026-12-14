@@ -1957,6 +1957,7 @@ function renderMetadata(img, meta) {
 }
 
 async function loadAndShowMetadata(img) {
+  if (!detailsEl) return;
   const requestId = ++activeMetadataRequestId;
   const hasExistingContent = detailsEl.childElementCount > 0;
   if (!hasExistingContent) {
@@ -1970,17 +1971,17 @@ async function loadAndShowMetadata(img) {
       url: img.src,
       includeDataUrl: true
     }, true);
-    if (requestId !== activeMetadataRequestId) return;
+    if (requestId !== activeMetadataRequestId || !detailsEl) return;
     renderMetadata(img, meta || {});
   } catch (e) {
-    if (requestId !== activeMetadataRequestId) return;
+    if (requestId !== activeMetadataRequestId || !detailsEl) return;
     if (!hasExistingContent) {
       detailsEl.textContent = `Failed to load metadata: ${String(e)}`;
     } else {
       setStatusMessage(`Failed to load metadata: ${String(e)}`);
     }
   } finally {
-    if (requestId === activeMetadataRequestId) {
+    if (requestId === activeMetadataRequestId && detailsEl) {
       detailsEl.classList.remove("imv-details-loading");
     }
   }
@@ -2543,6 +2544,7 @@ async function onDetailsKvCopy(event) {
 }
 
 function scanNow(selectedSrc) {
+  if (!overlayRoot || overlayClosing || !detailsEl) return;
   activeMetadataRequestId += 1;
   listMultiSelection = { selected: new Set(), anchor: "" };
   // A rescan starts over: drop the previous scan's queued work and retry
@@ -2599,6 +2601,11 @@ function scanNow(selectedSrc) {
 
   setStatusMessage(`Found ${images.length} image(s). Click one to view metadata.`);
 }
+
+// Set while the close animation runs; calling it removes the overlay at once.
+let finishPendingClose = null;
+// A toolbar toggle while prefs are still loading cancels the pending open.
+let imvPrefsOpenCancelled = false;
 
 function closeOverlay() {
   if (!overlayRoot || overlayClosing) return;
@@ -2660,8 +2667,10 @@ function closeOverlay() {
   const finishOnce = () => {
     if (finalized) return;
     finalized = true;
+    if (finishPendingClose === finishOnce) finishPendingClose = null;
     finalizeClose();
   };
+  finishPendingClose = finishOnce;
 
   if (panelToRemove) {
     panelToRemove.addEventListener("transitionend", finishOnce, { once: true });
@@ -3041,6 +3050,7 @@ function openOverlayWithPrefs(initialSelectedSrc) {
   imvPrefsPendingSrc = initialSelectedSrc || imvPrefsPendingSrc;
   if (imvPrefsLoading) return;
   imvPrefsLoading = true;
+  imvPrefsOpenCancelled = false;
   imvPrefsLoaded = false;
   imvPrefsSaveDeferred = false;
   imvPrefsOpenSnapshot = null;
@@ -3063,6 +3073,10 @@ function openOverlayWithPrefs(initialSelectedSrc) {
       imvPrefsLoading = false;
       const src = imvPrefsPendingSrc;
       imvPrefsPendingSrc = undefined;
+      if (imvPrefsOpenCancelled) {
+        imvPrefsOpenCancelled = false;
+        return;
+      }
       if (!overlayRoot) openOverlay(src);
       if (!imvPrefsLoaded && overlayRoot) imvPrefsOpenSnapshot = snapshotUserPrefs();
     });
@@ -3327,6 +3341,18 @@ function runShortcutAction(action, event) {
 }
 
 function toggleOverlay() {
+  if (imvPrefsLoading && !overlayRoot) {
+    // Second click while the first open still waits for prefs: cancel it
+    // (a third click opens again).
+    imvPrefsOpenCancelled = !imvPrefsOpenCancelled;
+    return;
+  }
+  if (overlayRoot && overlayClosing) {
+    // Click during the close animation: finish the close now and reopen.
+    finishPendingClose?.();
+    openOverlayWithPrefs();
+    return;
+  }
   if (overlayRoot) {
     closeOverlay();
     return;
@@ -3337,6 +3363,15 @@ function toggleOverlay() {
 function openOverlayForImage(srcUrl) {
   if (!srcUrl) return;
 
+  if (imvPrefsLoading && !overlayRoot) {
+    imvPrefsOpenCancelled = false;
+    imvPrefsPendingSrc = srcUrl;
+    return;
+  }
+  if (overlayRoot && overlayClosing) {
+    // The closing panel is about to lose detailsEl: replace it with a fresh one.
+    finishPendingClose?.();
+  }
   if (!overlayRoot) {
     openOverlayWithPrefs(srcUrl);
     return;

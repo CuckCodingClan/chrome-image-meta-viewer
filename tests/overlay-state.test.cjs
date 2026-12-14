@@ -32,3 +32,48 @@ test('late prefs do not overwrite what the user typed, and defaults are not save
   assert.equal(saved?.listSearchQuery, 'abc');
   assert.equal(saved?.listSortKey, 'date');
 });
+
+test('a second toggle while prefs load cancels the open (R18)', async () => {
+  const storage = slowStorage({});
+  const { run } = loadContent({ storage, images: [img(1)] });
+  run('toggleOverlay(); toggleOverlay()');
+  storage.release();
+  await tick(450);
+  assert.equal(run('overlayRoot'), null);
+  run('toggleOverlay()');
+  await tick(20);
+  assert.ok(run('Boolean(overlayRoot)'), 'the next click opens normally');
+});
+
+test('a click during the close animation reopens instead of being lost (R18)', async () => {
+  const { run } = loadContent({ images: [img(1)] });
+  run('openOverlay()');
+  await tick(5);
+  run('closeOverlay()');
+  assert.ok(run('overlayClosing'));
+  run('toggleOverlay()');
+  await tick(5);
+  assert.ok(run('Boolean(overlayRoot) && !overlayClosing'));
+});
+
+test('context-menu open during the close animation selects the image without throwing (R18)', async () => {
+  const requested = [];
+  let resolveDetail;
+  const { run } = loadContent({ images: [img(1), img(2)], sendMessage: (msg) => {
+    if (msg.includeDataUrl) { requested.push(msg.url); return new Promise((r) => { resolveDetail = r; }); }
+    return new Promise(() => {});
+  } });
+  run('openOverlay()');
+  await tick(5);
+  run('closeOverlay()');
+  run(`openOverlayForImage('https://example.test/img-2.jpg')`);
+  await tick(5);
+  assert.ok(run('Boolean(overlayRoot) && !overlayClosing && Boolean(detailsEl)'));
+  assert.equal(run('selectedImageSrc'), 'https://example.test/img-2.jpg');
+  assert.equal(requested.at(-1), 'https://example.test/img-2.jpg');
+  // Late metadata after a later close must not throw on a null detailsEl.
+  run('closeOverlay(); finishPendingClose?.()');
+  resolveDetail({});
+  await tick(5);
+  assert.equal(run('detailsEl'), null);
+});
