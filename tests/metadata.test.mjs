@@ -7,6 +7,7 @@ import { parseImageInfo } from '../modules/image-parsers/index.js';
 import { extractExif } from '../modules/exif.js';
 import { parseAvifHeifInfo } from '../modules/image-parsers/avif-heif.js';
 import { parseWebpInfo } from '../modules/image-parsers/webp.js';
+import { loadServiceWorker } from './sw-harness.mjs';
 
 const box = (type, data = Buffer.alloc(0)) => {
   const out = Buffer.alloc(8 + data.length);
@@ -53,17 +54,10 @@ test('lossless WebP alpha hint is reported', () => {
   assert.equal(parseWebpInfo(new DataView(ab(bytes))).alpha, 'Yes');
 });
 async function worker(fetchImpl, stats = {}) {
-  const source = (await readFile(new URL('../service_worker.js', import.meta.url), 'utf8')).replace(/^import .*;\r?\n/gm, '');
-  let listener;
-  const event = { addListener() {} };
-  const ctx = vm.createContext({ TextEncoder, Uint8Array, Uint32Array, ArrayBuffer, DataView, URL, AbortController,
-    setTimeout, clearTimeout, btoa, console,
+  // Shared loader resolves the worker's imports; stats wrappers count parser calls.
+  return loadServiceWorker({ fetch: fetchImpl, globals: {
     extractExif: buf => { stats.exif = (stats.exif || 0) + 1; return extractExif(buf); },
-    parseImageInfo: (buf, type) => { stats.parse = (stats.parse || 0) + 1; return parseImageInfo(buf, type); }, fetch: fetchImpl,
-    chrome: { runtime: { onInstalled:event, onStartup:event, onMessage: { addListener(fn) {listener=fn;} } },
-      contextMenus:{onClicked:event}, action:{onClicked:event} } });
-  vm.runInContext(source, ctx);
-  return {ctx, listener};
+    parseImageInfo: (buf, type) => { stats.parse = (stats.parse || 0) + 1; return parseImageInfo(buf, type); } } });
 }
 test('CSV formula escaping and ZIP UTF8 flags', async () => {
   const {ctx} = await worker();

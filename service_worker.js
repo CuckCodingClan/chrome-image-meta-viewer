@@ -1,6 +1,7 @@
 import { extractExif } from "./modules/exif.js";
 import { parseImageInfo } from "./modules/image-parsers/index.js";
 import { assessPrefix, prepareListPrefix } from "./modules/prefix-rules.js";
+import { makeEntryName, provisionalEntryName, sniffExportBody } from "./modules/export-names.js";
 
 const IMAGE_MENU_ID = "imv-open-image-metadata";
 const ZIP_PREFIX = "image-metadata-viewer";
@@ -271,28 +272,6 @@ async function parseExifFromArrayBuffer(arrayBuffer) {
     return extractExif(arrayBuffer);
   } catch (e) {
     return { _error: String(e) };
-  }
-}
-
-function sanitizeFileName(name) {
-  const cleaned = String(name || "")
-    .replace(/[<>:"/\\|?*\u0000-\u001F]/g, "_")
-    .replace(/\s+/g, " ")
-    .trim();
-  return cleaned || "image";
-}
-
-function fileNameFromUrl(url, index) {
-  try {
-    const parsed = new URL(url);
-    const raw = parsed.pathname.split("/").filter(Boolean).pop() || "";
-    const decoded = decodeURIComponent(raw);
-    const base = sanitizeFileName(decoded.replace(/\.[A-Za-z0-9]{2,5}$/, ""));
-    const extMatch = decoded.match(/\.([A-Za-z0-9]{2,5})$/);
-    const ext = extMatch ? extMatch[1].toLowerCase() : "jpg";
-    return `${String(index + 1).padStart(3, "0")}_${base}.${ext}`;
-  } catch {
-    return `${String(index + 1).padStart(3, "0")}_image.jpg`;
   }
 }
 
@@ -661,11 +640,12 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
         metadataRows.push(row);
       };
       const textEncoder = new TextEncoder();
+      const usedNames = new Set(["metadata/summary.json", "metadata/summary.csv"]);
 
       for (let i = 0; i < images.length; i += 1) {
         const image = images[i] || {};
         const src = image.src;
-        const fileName = src ? fileNameFromUrl(src, i) : `${String(i + 1).padStart(3, "0")}_image.jpg`;
+        let fileName = provisionalEntryName(src || "", i);
         const metadataItem = {
           index: i + 1,
           fileName,
@@ -703,6 +683,10 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
             continue;
           }
 
+          // R21: extension from the sniffed format (or content type), capped and unique.
+          const sniff = sniffExportBody(new Uint8Array(buf), metadataItem.fetchInfo.contentType);
+          fileName = makeEntryName(src, i, sniff.ext, usedNames);
+          metadataItem.fileName = fileName;
           metadataItem.exif = await parseExifFromArrayBuffer(buf);
           metadataItem.imageInfo = parseImageInfo(buf, metadataItem.fetchInfo.contentType);
           archiveSize += zipEntrySize(fileName, buf.byteLength);
