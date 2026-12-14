@@ -212,3 +212,16 @@ test('P1 TIFF/unknown and WebP with EXIF/XMP fall back to a full body; HTTP erro
   const err = await listRequest(l2, 'https://img.test/missing.jpg');
   assert.equal(err.fetchInfo.ok, false); assert.equal(err.fetchInfo.status, 404);
 });
+
+test('P1 a 200 response advertising more than 64 MiB still yields list metadata from its header', async () => {
+  const head = await readFile(FIXTURE_DIR + 'Portrait_1.jpg');
+  let served = 0;
+  const fetch = async () => new Response(new ReadableStream({
+    pull(c) { const part = head.subarray(served, served + 4096); served += part.length; if (part.length) c.enqueue(new Uint8Array(part)); else c.close(); }
+  }, { highWaterMark: 0 }), { headers: { 'content-type': 'image/jpeg', 'content-length': String(100 * 1024 * 1024) } });
+  const { listener } = await loadServiceWorker({ fetch });
+  const res = await listRequest(listener, 'https://img.test/huge.jpg');
+  assert.equal(res.fetchInfo.contentLength, String(100 * 1024 * 1024));
+  assert.equal(res.imageInfo.width, fullMeta(head, 'image/jpeg').width);
+  assert.ok(served < 64 * 1024);
+});

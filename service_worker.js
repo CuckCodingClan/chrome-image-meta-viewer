@@ -240,10 +240,8 @@ async function fetchListPrefix(url) {
     const range = res.status === 206 ? parseContentRange(res.headers.get("content-range")) : null;
 
     if (res.status === 200 || (res.ok && res.status !== 206)) {
-      // No Range support: stream and stop as soon as the header is complete.
-      if (Number(res.headers.get("content-length")) > MAX_FETCH_BYTES) {
-        throw new Error("Image exceeds the 64 MiB fetch limit.");
-      }
+      // No Range support: stream and stop as soon as the header is complete (bodies over
+      // 64 MiB only fail when the format needs the whole file; GrowBuffer enforces that).
       const complete = first.reader ? await readUntilEnough(first.reader, out) : true;
       return { res, buf: prepareListPrefix(out.view()), complete, total: null, partial: !complete };
     }
