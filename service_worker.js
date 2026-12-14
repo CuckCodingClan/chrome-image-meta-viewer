@@ -69,23 +69,29 @@ async function sendToTab(tabId, message) {
   }
 }
 
-chrome.action.onClicked.addListener(async (tab) => {
+async function onActionClicked(tab) {
   if (!tab?.id) return;
   try {
     await sendToTab(tab.id, { type: "TOGGLE_IMAGE_META_OVERLAY" });
   } catch (error) {
     console.warn("Image Metadata Viewer is unavailable on this tab:", String(error));
   }
-});
+}
 
-chrome.contextMenus.onClicked.addListener(async (info, tab) => {
+async function onContextMenuClicked(info, tab) {
   if (info.menuItemId !== IMAGE_MENU_ID || !info.srcUrl || !tab?.id) return;
   try {
     await sendToTab(tab.id, { type: "OPEN_IMAGE_META_OVERLAY", srcUrl: info.srcUrl });
   } catch (error) {
     console.warn("Image Metadata Viewer is unavailable on this tab:", String(error));
   }
-});
+}
+
+chrome.action.onClicked.addListener(onActionClicked);
+chrome.contextMenus.onClicked.addListener(onContextMenuClicked);
+// Browser tests cannot click the toolbar button or a context menu item headlessly; they
+// call the same handlers through this object (tests/browser-sw.cjs).
+globalThis.imvClickHandlers = { onActionClicked, onContextMenuClicked };
 
 function headersToObject(headers) {
   const obj = {};
