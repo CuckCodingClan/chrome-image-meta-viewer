@@ -137,3 +137,38 @@ test('rows show the scan thumbnail but keep the canonical src as identity; keys 
   assert.equal(context.listCollator === undefined, true); // const, not a global property
   assert.equal(run('compareFileNames("a.jpg","B.jpg") < 0 && compareFileNames("b.jpg","B.JPG") === 0'), true);
 });
+
+test('context menu finds responsive images by srcset/currentSrc/picture and lists unscanned images (R4)', async () => {
+  const requested = [];
+  const { run, document } = loadContent({ sendMessage: (msg) => { if (msg.includeDataUrl) requested.push(msg.url); return new Promise(() => {}); } });
+  // Next.js width variants: scan kept w=1920, user right-clicked the rendered w=640.
+  const next = 'https://example.test/_next/image?url=%2Fhero.jpg&w=1920&q=75';
+  assert.equal(run(`findImageBySrc([{src:${JSON.stringify(next)}}], 'https://example.test/_next/image?url=%2Fhero.jpg&w=640&q=75')?.src`), next);
+  // WordPress size suffix variant.
+  assert.equal(run(`findImageBySrc([{src:'https://blog.test/wp/photo-1024x683.jpg'}], 'https://blog.test/wp/photo-300x200.jpg')?.src`), 'https://blog.test/wp/photo-1024x683.jpg');
+  // <picture><source> candidate with an unrelated URL scheme: matched through the page element.
+  const picture = document.createElement('picture');
+  const source = document.createElement('source');
+  source.setAttribute('srcset', 'https://img.test/a/small.webp 480w, https://img.test/a/large.webp 1600w');
+  const imgEl = document.createElement('img');
+  imgEl.src = 'https://img.test/a/fallback.jpg';
+  picture.appendChild(source); picture.appendChild(imgEl); document.body.appendChild(picture);
+  assert.equal(run(`findImageBySrc([{src:'https://img.test/a/large.webp'}], 'https://img.test/a/small.webp')?.src`), 'https://img.test/a/large.webp');
+  // Not in the scan at all: shown as its own entry instead of "not found".
+  run(`collectImages = () => [{src:'https://example.test/other.jpg'}]`);
+  run('openOverlay("https://frame.test/inside-iframe.jpg")');
+  await tick(5);
+  assert.equal(run('lastScannedImages[0].src'), 'https://frame.test/inside-iframe.jpg');
+  assert.equal(run('selectedImageSrc'), 'https://frame.test/inside-iframe.jpg');
+  assert.ok(requested.includes('https://frame.test/inside-iframe.jpg'));
+});
+
+test('cross-origin frames get a clear message (R4)', async () => {
+  const { run, document } = loadContent({ images: [], sendMessage: () => new Promise(() => {}) });
+  const frame = document.createElement('iframe');
+  frame.contentDocument = null; // cross-origin: contentDocument is null
+  document.body.appendChild(frame);
+  run('openOverlay("https://ads.test/creative.png")');
+  await tick(5);
+  assert.match(run('statusEl.textContent'), /cross-origin frame/);
+});

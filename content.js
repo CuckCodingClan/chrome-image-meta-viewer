@@ -131,13 +131,74 @@ function safeAbsoluteUrl(urlText) {
   }
 }
 
+// Every URL a page <img> can render: currentSrc, src, all srcset candidates and
+// its <picture><source> candidates, absolutized against the element's document.
+function getRenderableUrlsForImgElement(imgEl) {
+  const base = imgEl.ownerDocument?.baseURI || window.location.href;
+  const out = new Set();
+  const add = (value) => {
+    const text = String(value || "").trim();
+    if (!text) return;
+    try { out.add(new URL(text, base).href); } catch { /* ignore invalid */ }
+  };
+  add(imgEl.currentSrc);
+  add(imgEl.src);
+  const parse = scanner?.parseSrcset || (() => []);
+  const srcsetOf = (el) => {
+    for (const name of ["srcset", "data-srcset", "data-lazy-srcset", "data-original-set"]) {
+      for (const candidate of parse(el.getAttribute?.(name) || "")) add(candidate.url);
+    }
+  };
+  srcsetOf(imgEl);
+  for (const name of ["data-src", "data-lazy-src", "data-original"]) add(imgEl.getAttribute?.(name));
+  const parent = imgEl.parentElement;
+  if (parent && String(parent.tagName || "").toLowerCase() === "picture") {
+    for (const source of parent.querySelectorAll?.("source") || []) {
+      srcsetOf(source);
+      add(source.getAttribute?.("src"));
+    }
+  }
+  return out;
+}
+
+// Finds the scan entry for a context-menu srcUrl. The scanner keeps the largest
+// srcset/variant candidate, so the clicked (rendered) URL is matched against
+// exact URLs, then variant group keys, then every candidate of the <img> that
+// rendered it.
 function findImageBySrc(images, srcUrl) {
   const target = safeAbsoluteUrl(srcUrl);
-  return (
-    images.find((img) => safeAbsoluteUrl(img.src) === target) ||
-    images.find((img) => img.src === srcUrl) ||
-    null
-  );
+  const exact = images.find((img) => safeAbsoluteUrl(img.src) === target) ||
+    images.find((img) => img.src === srcUrl);
+  if (exact) return exact;
+  const groupKeyOf = (url) => scanner?.getNormalizedImageGroupKey?.(url, window.location.href) || safeAbsoluteUrl(url);
+  const targetGroup = groupKeyOf(target);
+  const byGroup = images.find((img) => groupKeyOf(img.src) === targetGroup);
+  if (byGroup) return byGroup;
+  let pageImages = [];
+  try { pageImages = Array.from(document.querySelectorAll?.("img") || []); } catch { pageImages = []; }
+  for (const imgEl of pageImages) {
+    if (imgEl.closest?.("#imv-overlay-root")) continue;
+    const urls = getRenderableUrlsForImgElement(imgEl);
+    if (!urls.has(target)) continue;
+    const groups = new Set(Array.from(urls, groupKeyOf));
+    const match = images.find((img) => urls.has(safeAbsoluteUrl(img.src))) ||
+      images.find((img) => groups.has(groupKeyOf(img.src)));
+    if (match) return match;
+  }
+  return null;
+}
+
+function hasCrossOriginFrames() {
+  try {
+    for (const frame of document.querySelectorAll?.("iframe, frame") || []) {
+      try {
+        if (!frame.contentDocument) return true;
+      } catch {
+        return true;
+      }
+    }
+  } catch { /* ignore */ }
+  return false;
 }
 
 function getFileName(urlText) {
@@ -2502,11 +2563,30 @@ function scanNow(selectedSrc) {
   if (selectedSrc) {
     const selected = findImageBySrc(images, selectedSrc);
     if (selected) {
+      if (safeAbsoluteUrl(selected.src) !== selectedImageSrc) updateSelectedRow(selected.src);
       loadAndShowMetadata(selected);
       setStatusMessage(`Found ${images.length} image(s). Showing selected image metadata.`);
       return;
     }
-    detailsEl.textContent = "Selected image was not found in the current DOM scan.";
+    // Not in the DOM scan (cross-origin frame, image removed since the click,
+    // unusual markup). The service worker can still fetch it: list it first and
+    // show its metadata, with a message that says why it was added.
+    const target = safeAbsoluteUrl(selectedSrc);
+    if (/^(https?:|data:image\/|blob:)/i.test(target)) {
+      const entry = { src: target, alt: "", width: 0, height: 0, sourceKind: "context-menu" };
+      lastScannedImages = [entry, ...images];
+      sizeListMetaCache(lastScannedImages.length);
+      renderList(lastScannedImages, target);
+      updateSelectedRow(target);
+      loadAndShowMetadata(entry);
+      setStatusMessage(hasCrossOriginFrames()
+        ? `Found ${images.length} image(s). The clicked image is likely inside a cross-origin frame the page scan cannot read; showing it on its own.`
+        : `Found ${images.length} image(s). The clicked image was not in the page scan; showing it on its own.`);
+      return;
+    }
+    detailsEl.textContent = hasCrossOriginFrames()
+      ? "The clicked image is inside a cross-origin frame that the page scan cannot read."
+      : "Selected image was not found in the current DOM scan.";
   } else {
     const firstVisible = visibleListImages[0] || null;
     if (firstVisible) {
