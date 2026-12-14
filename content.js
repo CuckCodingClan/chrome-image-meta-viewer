@@ -523,7 +523,7 @@ function formatAspectRatio(width, height) {
     const rh = h / divisor;
     if (rw <= 50 && rh <= 50) return `${rw}:${rh}`;
   }
-  const decimal = ratio.toFixed(2).replace(/\.?0+$/, "");
+  const decimal = shared.formatNumber(ratio, 2);
   return portrait ? `1:${decimal}` : `${decimal}:1`;
 }
 
@@ -532,11 +532,11 @@ function formatFileSize(bytes) {
   if (!Number.isFinite(size) || size <= 0) return "";
   if (size < 1024) return `${Math.round(size)} B`;
   const kb = size / 1024;
-  if (kb < 1024) return `${kb.toFixed(1).replace(".", ",")} KB`;
+  if (kb < 1024) return `${shared.formatNumber(kb, 1, 1)} KB`;
   const mb = kb / 1024;
-  if (mb < 1024) return `${mb.toFixed(2).replace(".", ",")} MB`;
+  if (mb < 1024) return `${shared.formatNumber(mb, 2, 2)} MB`;
   const gb = mb / 1024;
-  return `${gb.toFixed(2).replace(".", ",")} GB`;
+  return `${shared.formatNumber(gb, 2, 2)} GB`;
 }
 
 function createCaptureExifCard(exif) {
@@ -705,7 +705,7 @@ function buildDevelopAdjustmentsSection(imageInfo) {
 function formatPercent(value) {
   const n = Number(value);
   if (!Number.isFinite(n)) return "";
-  return `${n.toFixed(1).replace(/\.0$/, "")}%`;
+  return `${shared.formatNumber(n, 1)}%`;
 }
 
 function formatHueDegrees(value) {
@@ -1943,13 +1943,15 @@ function renderMetadata(img, meta) {
   if (createdScopeCard) {
     scopeColumn.appendChild(createdScopeCard);
   }
+  const detailDate = shared.toListMetadata(meta);
   const imageSection = createKeyValueSection("Image", {
     fileName: getFileName(img.src),
     alt: img.alt || "",
     host: getSourceHost(img.src),
     sourceUrl: img.src,
     dimensions: `${resolvedWidth} x ${resolvedHeight}`,
-    aspectRatio: formatAspectRatio(resolvedWidth, resolvedHeight)
+    aspectRatio: formatAspectRatio(resolvedWidth, resolvedHeight),
+    [detailDate.dateSource === "http" ? "File modified (server)" : "Captured"]: detailDate.date
   });
   imageSection.classList.add("imv-image-section");
   const hostValueEl = imageSection.querySelector('.imv-kv-row[data-key="host"] .imv-kv-value');
@@ -2046,6 +2048,9 @@ function renderMetadata(img, meta) {
 
   const rawIptcCard = createRawMetadataSection("Raw IPTC", imageInfo.iptcFields);
   if (rawIptcCard) stack.appendChild(rawIptcCard);
+
+  const rawFetchCard = createRawMetadataSection("Raw Fetch Info", meta.fetchInfo);
+  if (rawFetchCard) stack.appendChild(rawFetchCard);
 
   scopeColumn.appendChild(stack);
   previewContent.appendChild(scopeColumn);
@@ -2266,7 +2271,9 @@ function createImageRow(img, isSelected, preloadedListMeta = null, variantCount 
         : "Unknown";
     const fileSizeText = formatFileSize(listMeta.fileSize);
     size.textContent = resolution;
-    dateEl.textContent = listMeta.date || "";
+    const httpDate = listMeta.dateSource === "http";
+    dateEl.textContent = listMeta.date ? (httpDate ? `Modified ${listMeta.date}` : listMeta.date) : "";
+    dateEl.title = httpDate ? "File modified (server Last-Modified header), not the capture date" : "";
     dateEl.style.display = listMeta.date ? "" : "none";
     fileSizeEl.textContent = fileSizeText ? `Size: ${fileSizeText}` : "Size: -";
     if (listMeta.copyright) {
@@ -2681,7 +2688,7 @@ function scanNow(selectedSrc) {
     if (selected) {
       if (safeAbsoluteUrl(selected.src) !== selectedImageSrc) updateSelectedRow(selected.src);
       loadAndShowMetadata(selected);
-      setStatusMessage(`Found ${images.length} image(s). Showing selected image metadata.`);
+      setStatusMessage(`Found ${shared.formatImageCount(images.length)}.`);
       return;
     }
     // Not in the DOM scan (cross-origin frame, image removed since the click,
@@ -2696,8 +2703,8 @@ function scanNow(selectedSrc) {
       updateSelectedRow(target);
       loadAndShowMetadata(entry);
       setStatusMessage(hasCrossOriginFrames()
-        ? `Found ${images.length} image(s). The clicked image is likely inside a cross-origin frame the page scan cannot read; showing it on its own.`
-        : `Found ${images.length} image(s). The clicked image was not in the page scan; showing it on its own.`);
+        ? `Found ${shared.formatImageCount(images.length)}. The clicked image is likely inside a cross-origin frame the page scan cannot read; showing it on its own.`
+        : `Found ${shared.formatImageCount(images.length)}. The clicked image was not in the page scan; showing it on its own.`);
       return;
     }
     detailsEl.textContent = hasCrossOriginFrames()
@@ -2708,13 +2715,13 @@ function scanNow(selectedSrc) {
     if (firstVisible) {
       updateSelectedRow(firstVisible.src);
       loadAndShowMetadata(firstVisible);
-      setStatusMessage(`Found ${images.length} image(s). Showing first image metadata.`);
+      setStatusMessage(`Found ${shared.formatImageCount(images.length)}.`);
       return;
     }
     detailsEl.textContent = "No images found on this page.";
   }
 
-  setStatusMessage(`Found ${images.length} image(s). Click one to view metadata.`);
+  setStatusMessage(`Found ${shared.formatImageCount(images.length)}. Click one to view metadata.`);
 }
 
 // Set while the close animation runs; calling it removes the overlay at once.

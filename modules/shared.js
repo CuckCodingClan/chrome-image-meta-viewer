@@ -16,6 +16,55 @@
     return value.replace(/^(\d{4}):(\d{2}):(\d{2})/, "$1-$2-$3");
   }
 
+  const pad2 = (n) => String(n).padStart(2, "0");
+
+  // Local "YYYY-MM-DD HH:MM", the same shape as a formatted EXIF date.
+  function formatLocalDateTime(date) {
+    if (!(date instanceof Date) || !Number.isFinite(date.getTime())) return "";
+    return `${date.getFullYear()}-${pad2(date.getMonth() + 1)}-${pad2(date.getDate())} ${pad2(date.getHours())}:${pad2(date.getMinutes())}`;
+  }
+
+  // HTTP Last-Modified ("Mon, 01 Dec 2026 10:00:00 GMT") in local time; unparsable text stays as-is.
+  function formatHttpDate(value) {
+    if (!value) return "";
+    const text = String(value).trim();
+    const ts = Date.parse(text);
+    return Number.isFinite(ts) ? formatLocalDateTime(new Date(ts)) : text;
+  }
+
+  // XMP dates are ISO 8601 ("2024-05-01T10:00:00+02:00"); keep the recorded wall time.
+  function formatXmpDate(value) {
+    const raw = Array.isArray(value) ? value[0] : value;
+    if (!raw) return "";
+    const text = String(raw).trim();
+    const match = /^(\d{4}-\d{2}-\d{2})(?:T(\d{2}:\d{2}))?/.exec(text);
+    if (!match) return text;
+    return match[2] ? `${match[1]} ${match[2]}` : match[1];
+  }
+
+  // Number in the browser's locale (undefined locale), e.g. "239,9" in German and "239.9" in English.
+  const numberFormats = new Map();
+  function formatNumber(value, maxFractionDigits = 2, minFractionDigits = 0) {
+    const n = Number(value);
+    if (!Number.isFinite(n)) return "";
+    const key = `${minFractionDigits}:${maxFractionDigits}`;
+    let format = numberFormats.get(key);
+    if (!format) {
+      format = new Intl.NumberFormat(undefined, {
+        minimumFractionDigits: minFractionDigits,
+        maximumFractionDigits: maxFractionDigits
+      });
+      numberFormats.set(key, format);
+    }
+    return format.format(n);
+  }
+
+  // "1 image", "3 images" for status lines.
+  function formatImageCount(count) {
+    const n = Number(count) || 0;
+    return `${n} ${n === 1 ? "image" : "images"}`;
+  }
+
   function toPositiveInt(value) {
     const raw = Array.isArray(value) ? value[0] : value;
     const num = Number(raw);
@@ -28,12 +77,16 @@
     const imageInfo = meta?.imageInfo || {};
     const xmpFields = imageInfo?.xmpFields || {};
     const iptcFields = imageInfo?.iptcFields || {};
-    const date =
+    // dateSource says where the date came from: capture time (exif/xmp) or
+    // the server's Last-Modified header (http).
+    const exifDate =
       formatExifDate(exif.DateTimeOriginal) ||
       formatExifDate(exif.DateTimeDigitized) ||
-      formatExifDate(exif.DateTime) ||
-      formatExifDate(meta?.fetchInfo?.lastModified) ||
-      "";
+      formatExifDate(exif.DateTime);
+    const xmpDate = exifDate ? "" : formatXmpDate(xmpFields.dateCreated || xmpFields.createDate);
+    const httpDate = exifDate || xmpDate ? "" : formatHttpDate(meta?.fetchInfo?.lastModified);
+    const date = exifDate || xmpDate || httpDate || "";
+    const dateSource = exifDate ? "exif" : xmpDate ? "xmp" : httpDate ? "http" : "";
     const copyright = exif.Copyright || exif.Artist || "";
     const width = toPositiveInt(imageInfo.width) || toPositiveInt(exif.ImageWidth) || toPositiveInt(exif.PixelXDimension);
     const height = toPositiveInt(imageInfo.height) || toPositiveInt(exif.ImageLength) || toPositiveInt(exif.PixelYDimension);
@@ -70,6 +123,7 @@
 
     return {
       date,
+      dateSource,
       copyright,
       fileType,
       width,
@@ -277,6 +331,10 @@
     createTaskQueue,
     getFileName,
     formatExifDate,
+    formatHttpDate,
+    formatImageCount,
+    formatLocalDateTime,
+    formatNumber,
     toPositiveInt,
     toListMetadata,
     formatValue,

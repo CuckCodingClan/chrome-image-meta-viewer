@@ -252,3 +252,9 @@ Waveform/vectorscope release verification: **48 regression tests passed**, all 1
   hidden until they load. A wheel over the overlay that no overlay scroller can take is cancelled, so the page behind never scrolls;
   page styles are not touched. Shortcut checks use `composedPath()[0]`, because `event.target` at document level is only the host.
   `tests/browser-isolation.cjs` covers this.
+- Status line reads "Found N images." (proper plural) without claiming which image is shown.
+- Dates: list metadata carries `dateSource` (`exif` | `xmp` | `http`). An HTTP Last-Modified fallback is shown
+  as local `YYYY-MM-DD HH:MM`, prefixed "Modified" in list cards and labelled "File modified (server)" in the
+  detail Image section (capture dates: "Captured"). The raw header stays visible in "Raw Fetch Info".
+- File sizes, percentages and decimal aspect ratios use `Intl.NumberFormat` with the browser locale
+  (`ImageMetaShared.formatNumber`), so decimals are consistently commas or dots.
