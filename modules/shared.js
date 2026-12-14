@@ -42,6 +42,23 @@
     return match[2] ? `${match[1]} ${match[2]}` : match[1];
   }
 
+  // Number in the browser's locale (undefined locale), e.g. "239,9" in German and "239.9" in English.
+  const numberFormats = new Map();
+  function formatNumber(value, maxFractionDigits = 2, minFractionDigits = 0) {
+    const n = Number(value);
+    if (!Number.isFinite(n)) return "";
+    const key = `${minFractionDigits}:${maxFractionDigits}`;
+    let format = numberFormats.get(key);
+    if (!format) {
+      format = new Intl.NumberFormat(undefined, {
+        minimumFractionDigits: minFractionDigits,
+        maximumFractionDigits: maxFractionDigits
+      });
+      numberFormats.set(key, format);
+    }
+    return format.format(n);
+  }
+
   // "1 image", "3 images" for status lines.
   function formatImageCount(count) {
     const n = Number(count) || 0;
@@ -317,6 +334,7 @@
     formatHttpDate,
     formatImageCount,
     formatLocalDateTime,
+    formatNumber,
     toPositiveInt,
     toListMetadata,
     formatValue,

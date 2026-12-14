@@ -82,3 +82,40 @@ test('detail view labels the date by origin and keeps the raw Last-Modified head
   assert.ok(captured.includes('Captured2024-05-01 10:20:30'));
   assert.ok(!captured.includes('File modified (server)'));
 });
+
+// Loads shared.js + content.js with Intl pinned to one locale, standing in for navigator.language.
+function withLocale(locale) {
+  const vm = require('node:vm');
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const RealIntl = Intl;
+  const PinnedIntl = Object.create(RealIntl, { NumberFormat: { value: function (_locale, options) { return new RealIntl.NumberFormat(locale, options); } } });
+  const context = vm.createContext({ URL, console, setTimeout, clearTimeout, Intl: PinnedIntl,
+    window: { location: { href: 'https://example.test/' } }, chrome: { runtime: { onMessage: { addListener() {} } } } });
+  for (const file of ['modules/shared.js', 'content.js']) vm.runInContext(fs.readFileSync(path.join(__dirname, '..', file), 'utf8'), context);
+  return (code) => vm.runInContext(code, context);
+}
+
+test('sizes, percentages and decimal aspect ratios follow the browser locale consistently', () => {
+  const de = withLocale('de-DE');
+  assert.equal(de('formatFileSize(245658)'), '239,9 KB');
+  assert.equal(de('formatFileSize(3 * 1024 * 1024)'), '3,00 MB');
+  assert.equal(de('formatPercent(10.5)'), '10,5%');
+  assert.equal(de('formatPercent(10)'), '10%');
+  assert.equal(de('formatAspectRatio(2560,1080)'), '2,37:1');
+  assert.equal(de('formatAspectRatio(1901,1000)'), '1,9:1');
+  const en = withLocale('en-US');
+  assert.equal(en('formatFileSize(245658)'), '239.9 KB');
+  assert.equal(en('formatFileSize(500)'), '500 B');
+  assert.equal(en('formatFileSize(5 * 1024 ** 3)'), '5.00 GB');
+  assert.equal(en('formatPercent(10.5)'), '10.5%');
+  assert.equal(en('formatPercent(99.96)'), '100%');
+  assert.equal(en('formatAspectRatio(523,1000)'), '1:1.91');
+  assert.equal(en('formatFileSize(0)'), '');
+  assert.equal(en('formatPercent("x")'), '');
+});
+
+test('formatNumber uses the default locale and handles non-numbers', () => {
+  assert.equal(S.formatNumber(1.234, 2), new Intl.NumberFormat(undefined, { maximumFractionDigits: 2 }).format(1.234));
+  assert.equal(S.formatNumber('abc'), '');
+});

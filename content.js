@@ -518,7 +518,7 @@ function formatAspectRatio(width, height) {
     const rh = h / divisor;
     if (rw <= 50 && rh <= 50) return `${rw}:${rh}`;
   }
-  const decimal = ratio.toFixed(2).replace(/\.?0+$/, "");
+  const decimal = shared.formatNumber(ratio, 2);
   return portrait ? `1:${decimal}` : `${decimal}:1`;
 }
 
@@ -527,11 +527,11 @@ function formatFileSize(bytes) {
   if (!Number.isFinite(size) || size <= 0) return "";
   if (size < 1024) return `${Math.round(size)} B`;
   const kb = size / 1024;
-  if (kb < 1024) return `${kb.toFixed(1).replace(".", ",")} KB`;
+  if (kb < 1024) return `${shared.formatNumber(kb, 1, 1)} KB`;
   const mb = kb / 1024;
-  if (mb < 1024) return `${mb.toFixed(2).replace(".", ",")} MB`;
+  if (mb < 1024) return `${shared.formatNumber(mb, 2, 2)} MB`;
   const gb = mb / 1024;
-  return `${gb.toFixed(2).replace(".", ",")} GB`;
+  return `${shared.formatNumber(gb, 2, 2)} GB`;
 }
 
 function createCaptureExifCard(exif) {
@@ -700,7 +700,7 @@ function buildDevelopAdjustmentsSection(imageInfo) {
 function formatPercent(value) {
   const n = Number(value);
   if (!Number.isFinite(n)) return "";
-  return `${n.toFixed(1).replace(/\.0$/, "")}%`;
+  return `${shared.formatNumber(n, 1)}%`;
 }
 
 function formatHueDegrees(value) {
