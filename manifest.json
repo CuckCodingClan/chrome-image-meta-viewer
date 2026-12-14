@@ -24,10 +24,6 @@
       "matches": [
         "<all_urls>"
       ],
-      "css": [
-        "content.css",
-        "css/scopes.css"
-      ],
       "js": [
         "modules/shared.js",
         "modules/scanner.js",
@@ -38,6 +34,7 @@
         "modules/search-query.js",
         "modules/selection.js",
         "modules/shortcuts.js",
+        "modules/overlay-host.js",
         "content.js"
       ],
       "run_at": "document_idle"
@@ -46,7 +43,9 @@
   "web_accessible_resources": [
     {
       "resources": [
-        "icons/*.svg"
+        "icons/*.svg",
+        "content.css",
+        "css/scopes.css"
       ],
       "matches": [
         "<all_urls>"

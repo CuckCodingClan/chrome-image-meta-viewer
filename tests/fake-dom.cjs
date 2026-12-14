@@ -45,7 +45,12 @@ class FakeElement {
     };
     Object.defineProperty(this, 'className', { get: () => [...classes].join(' '), set: (v) => { classes.clear(); String(v).split(/\s+/).filter(Boolean).forEach((c) => classes.add(c)); } });
   }
-  get isConnected() { let n = this; while (n.parentNode) n = n.parentNode; return n === this.ownerDocument; }
+  // Shadow roots link to their host, like the real composed tree.
+  get isConnected() { let n = this; while (n.parentNode || n.host) n = n.parentNode || n.host; return n === this.ownerDocument; }
+  getRootNode() { let n = this; while (n.parentNode) n = n.parentNode; return n; }
+  attachShadow() { const root = new FakeElement(this.ownerDocument, '#shadow-root'); root.nodeType = 11; root.host = this; root.activeElement = null; root.getElementById = (id) => root.querySelector(`#${id}`); this.shadowRoot = root; return root; }
+  showModal() { this.open = true; }
+  close() { if (!this.open) return; this.open = false; this.dispatchEvent(new FakeEvent('close')); }
   get childElementCount() { return this.children.length; }
   get firstChild() { return this.children[0] || null; }
   get parentElement() { return this.parentNode && this.parentNode !== this.ownerDocument ? this.parentNode : null; }
@@ -66,6 +71,7 @@ class FakeElement {
   querySelector(selector) { return this.querySelectorAll(selector)[0] || null; }
   setAttribute(k, v) { this.attributes[k] = String(v); if (k === 'id') this.id = String(v); }
   getAttribute(k) { return k in this.attributes ? this.attributes[k] : null; }
+  hasAttribute(k) { return k in this.attributes; }
   removeAttribute(k) { delete this.attributes[k]; }
   addEventListener(type, fn, opts) { (this.listeners[type] ||= []).push({ fn, capture: opts === true || Boolean(opts?.capture), once: Boolean(opts?.once) }); }
   removeEventListener(type, fn) { this.listeners[type] = (this.listeners[type] || []).filter((l) => l.fn !== fn); }

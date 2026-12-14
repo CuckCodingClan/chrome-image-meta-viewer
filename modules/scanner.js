@@ -32,6 +32,9 @@
   })();
 
   const OVERLAY_ROOT_ID = "imv-overlay-root";
+  // Shadow host of the overlay (modules/overlay-host.js); its open shadow root
+  // holds only the extension's own previews and thumbnails.
+  const OVERLAY_HOST_ID = "imv-overlay-host";
 
   function isInsideSubtree(container, el) {
     try {
@@ -438,7 +441,7 @@
           if (isInsideSubtree(skippedSubtree, el)) continue;
           skippedSubtree = null;
         }
-        if (el.id === OVERLAY_ROOT_ID) {
+        if (el.id === OVERLAY_ROOT_ID || el.id === OVERLAY_HOST_ID) {
           skippedSubtree = el;
           continue;
         }

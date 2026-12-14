@@ -18,14 +18,17 @@
   const easeInOutCubic = (t) => (t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2);
   const DEFAULT_SCOPE_BG = "#1b1e22";
 
-  // Theme variables live on #imv-overlay-root (not the page's :root). Read them
+  // Theme variables live on #imv-overlay-root (not the page's :root), inside the
+  // overlay host's shadow root. Read them
   // once per overlay root: getComputedStyle forces a style flush, and the theme
   // does not change while the overlay is open.
   const themeColorCache = new WeakMap();
   function getOverlayRoot(canvasEl) {
     const fromCanvas = canvasEl?.closest?.("#imv-overlay-root");
     if (fromCanvas) return fromCanvas;
-    return typeof document !== "undefined" ? document.getElementById?.("imv-overlay-root") || null : null;
+    if (typeof document === "undefined") return null;
+    const shadow = document.getElementById?.("imv-overlay-host")?.shadowRoot || null;
+    return shadow?.getElementById?.("imv-overlay-root") || document.getElementById?.("imv-overlay-root") || null;
   }
   function getThemeColor(varName, fallback, canvasEl) {
     const root = getOverlayRoot(canvasEl);
@@ -1033,6 +1036,7 @@
     const dispatchScopeRendered = (animate, unavailable = false) => {
       scopeCanvas.dispatchEvent(
         new CustomEvent("imv-scope-rendered", {
+          composed: true,
           detail: { scope: activeScope, animate: Boolean(animate), quality: sampleQuality, unavailable }
         })
       );

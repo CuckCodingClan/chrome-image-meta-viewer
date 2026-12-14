@@ -1,4 +1,9 @@
 let overlayRoot = null;
+// Shadow host (child of <html>), its open shadow root and the top-layer
+// <dialog> that holds overlayRoot (modules/overlay-host.js, R10).
+let overlayHost = null;
+let overlayShadow = null;
+let overlayLayer = null;
 let listEl = null;
 let listItemsEl = null;
 let sortSelectEl = null;
@@ -946,11 +951,16 @@ async function copyTextToClipboard(text) {
     input.setAttribute("readonly", "");
     input.style.position = "fixed";
     input.style.opacity = "0";
-    document.body.appendChild(input);
+    // Inside the overlay when open: the page behind the modal top layer is inert,
+    // so a textarea in <body> could not take focus.
+    const container = overlayRoot || document.body || document.documentElement;
+    const previousFocus = overlayShadow?.activeElement || null;
+    container.appendChild(input);
     input.focus();
     input.select();
     const copied = document.execCommand("copy");
     input.remove();
+    try { previousFocus?.focus?.({ preventScroll: true }); } catch { /* ignore */ }
     return Boolean(copied);
   } catch {
     return false;
@@ -1276,6 +1286,25 @@ function requestFullscreenScopeChange(scopeType) {
   }
 }
 const SCOPE_SHORTCUT_ORDER = ["histogram", "waveform", "vectorscope"];
+
+// True for nodes in the overlay's shadow tree and for the host itself (events
+// from inside the shadow root are retargeted to the host at document level).
+function isOverlayNode(node) {
+  if (!node) return false;
+  if (overlayHost && (node === overlayHost || overlayHost.contains?.(node))) return true;
+  if (overlayRoot && overlayRoot.contains?.(node)) return true;
+  return Boolean(overlayShadow && node.getRootNode?.() === overlayShadow);
+}
+
+// The real event origin: composedPath()[0] sees through the shadow boundary,
+// event.target at a document listener is only the host.
+function eventOrigin(event) {
+  try {
+    const path = event?.composedPath?.();
+    if (path && path.length) return path[0];
+  } catch { /* ignore */ }
+  return event?.target || null;
+}
 
 function isTypingTarget(target) {
   const el = target && target.nodeType === 1 ? target : null;
@@ -2614,7 +2643,8 @@ async function onDetailsKvCopy(event) {
   // Host/source URL values keep their open-link behaviour.
   if (event.target.closest(".imv-link-value")) return;
   if (event.type === "click") {
-    const sel = window.getSelection?.();
+    // Chrome reports a selection inside a shadow root via the root's getSelection().
+    const sel = overlayShadow?.getSelection?.() || window.getSelection?.();
     if (sel && !sel.isCollapsed && row.contains(sel.anchorNode)) return;
   } else {
     event.preventDefault();
@@ -2691,7 +2721,7 @@ function scanNow(selectedSrc) {
 let finishPendingClose = null;
 let overlayDetachObserver = null;
 
-// The overlay is a plain <div> appended to <html>; it only renders in HTML
+// The overlay host is a <div> appended to <html>; it only renders in HTML
 // documents (an SVG or XML document as documentElement would not show it).
 function canHostOverlay() {
   const root = document.documentElement;
@@ -2749,15 +2779,23 @@ function closeOverlay() {
   listColorHydrationToken += 1;
   overlayClosing = true;
   const rootToRemove = overlayRoot;
+  const hostToRemove = overlayHost;
   rootToRemove.classList.remove("is-open");
   rootToRemove.classList.add("is-closing");
   const panelToRemove = panelEl;
+  // Leave the top layer now so the page is interactive again during the fade
+  // (the layer keeps display:block, so the animation still shows).
+  globalThis.ImageMetaOverlayHost?.leaveTopLayer?.(hostToRemove, overlayLayer);
 
   const finalizeClose = () => {
     if (rootToRemove.parentNode) rootToRemove.remove();
+    if (hostToRemove?.parentNode) hostToRemove.remove();
     if (overlayRoot === rootToRemove) {
       scopes?.dispose?.(); // Release scope frame cache, last frames and WebGL state (R5/P4).
       overlayRoot = null;
+      overlayHost = null;
+      overlayShadow = null;
+      overlayLayer = null;
       listEl = null;
       listItemsEl = null;
       sortSelectEl = null;
@@ -2811,12 +2849,16 @@ let pageFocusBeforeOverlay = null;
 
 // Takes focus away from the page (a focused page input would otherwise eat the
 // shortcuts and receive j/k/arrow keystrokes) and puts it on the panel.
-function focusOverlayPanel() {
+function rememberPageFocus() {
   const active = document.activeElement;
-  if (active && active !== document.body && active !== document.documentElement && !overlayRoot?.contains?.(active)) {
+  if (active && active !== document.body && active !== document.documentElement && !isOverlayNode(active)) {
     pageFocusBeforeOverlay = active;
     try { active.blur?.(); } catch { /* ignore */ }
   }
+}
+
+function focusOverlayPanel() {
+  rememberPageFocus();
   if (!panelEl) return;
   panelEl.tabIndex = -1;
   try { panelEl.focus({ preventScroll: true }); } catch { /* ignore */ }
@@ -2827,8 +2869,36 @@ function restorePageFocus() {
   pageFocusBeforeOverlay = null;
   if (!previous?.isConnected) return;
   const active = document.activeElement;
-  if (active && active !== document.body && active !== document.documentElement && !overlayRoot?.contains?.(active)) return;
+  if (active && active !== document.body && active !== document.documentElement && !isOverlayNode(active)) return;
   try { previous.focus?.({ preventScroll: true }); } catch { /* ignore */ }
+}
+
+// Puts overlayRoot into an isolated host: open shadow root (page CSS cannot
+// reach it), dir=ltr, and a modal <dialog> in the top layer (above page modals,
+// fullscreen elements, html filter/transform). Without the host module the
+// root is appended to <html> as before.
+function mountOverlayRoot() {
+  const hostApi = globalThis.ImageMetaOverlayHost;
+  if (!hostApi) {
+    document.documentElement.appendChild(overlayRoot);
+    return;
+  }
+  // Remember the page focus before the modal layer moves focus into itself.
+  rememberPageFocus();
+  const fetchFn = typeof fetch === "function" ? fetch : null;
+  const { host, shadow, layer } = hostApi.createOverlayHost(document, chrome.runtime, fetchFn);
+  overlayHost = host;
+  overlayShadow = shadow;
+  overlayLayer = layer;
+  // Escape is handled by the shortcut handler (help, search, fullscreen first).
+  layer.addEventListener("cancel", (event) => event.preventDefault());
+  // If the browser closes the dialog anyway, close the overlay properly.
+  layer.addEventListener("close", () => {
+    if (overlayLayer === layer && overlayRoot && !overlayClosing) closeOverlay();
+  });
+  layer.appendChild(overlayRoot);
+  document.documentElement.appendChild(host);
+  hostApi.showInTopLayer(host, layer);
 }
 
 function openOverlay(initialSelectedSrc) {
@@ -3092,7 +3162,7 @@ function openOverlay(initialSelectedSrc) {
 
   overlayRoot.appendChild(backdrop);
   overlayRoot.appendChild(panelEl);
-  document.documentElement.appendChild(overlayRoot);
+  mountOverlayRoot();
   watchOverlayDetach();
   focusOverlayPanel();
   requestAnimationFrame(() => {
@@ -3101,7 +3171,9 @@ function openOverlay(initialSelectedSrc) {
 
   overlayKeyHandler = (event) => {
     if (handleOverlayDetached()) return;
-    const insideOverlay = Boolean(overlayRoot && event.target && overlayRoot.contains?.(event.target));
+    // composedPath()[0]: inside the shadow root event.target is only the host.
+    const origin = eventOrigin(event);
+    const insideOverlay = isOverlayNode(origin);
     const action = globalThis.ImageMetaShortcuts?.resolveShortcut?.({
       key: event.key,
       shiftKey: event.shiftKey,
@@ -3109,11 +3181,11 @@ function openOverlay(initialSelectedSrc) {
       metaKey: event.metaKey,
       altKey: event.altKey,
       // Page inputs behind the backdrop never count as typing targets.
-      typing: insideOverlay && isShortcutTypingTarget(event.target)
+      typing: insideOverlay && isShortcutTypingTarget(origin)
     });
     // A page input behind the backdrop (focused again by the page) must not
     // receive typing while the overlay is open.
-    const pageTyping = !insideOverlay && isShortcutTypingTarget(event.target) &&
+    const pageTyping = !insideOverlay && isShortcutTypingTarget(origin) &&
       !event.ctrlKey && !event.metaKey && !event.altKey;
     if (!action) {
       if (pageTyping) {
@@ -3205,10 +3277,21 @@ function applyPrefsToState(prefs) {
   listColumnWidth = prefs.listWidth;
 }
 
+function preloadOverlayStyles() {
+  const hostApi = globalThis.ImageMetaOverlayHost;
+  if (!hostApi || hostApi.getLoadedStyles()) return Promise.resolve(null);
+  const fetchFn = typeof fetch === "function" ? fetch : null;
+  return hostApi.loadOverlayStyles(chrome.runtime, fetchFn).catch(() => null);
+}
+
 // Loads prefs before the overlay is built so the first renderList already uses them.
 function openOverlayWithPrefs(initialSelectedSrc) {
   if (!canHostOverlay()) return;
   if (!imvPrefsSaver) {
+    if (globalThis.ImageMetaOverlayHost && !globalThis.ImageMetaOverlayHost.getLoadedStyles()) {
+      preloadOverlayStyles().then(() => { if (!overlayRoot) openOverlay(initialSelectedSrc); });
+      return;
+    }
     openOverlay(initialSelectedSrc);
     return;
   }
@@ -3222,7 +3305,13 @@ function openOverlayWithPrefs(initialSelectedSrc) {
   imvPrefsCloseSnapshot = null;
   const loading = imvPrefs.load(imvPrefsStorage);
   const timeout = new Promise((resolve) => setTimeout(() => resolve(null), IMV_PREFS_LOAD_TIMEOUT_MS));
-  Promise.race([loading, timeout])
+  // The overlay CSS loads in parallel (first open only; cached afterwards), so
+  // the first paint is styled. A failed load opens anyway.
+  const styles = preloadOverlayStyles();
+  // Prefs that arrived while the styles were still loading count as on time.
+  let arrivedPrefs = null;
+  loading.then((prefs) => { arrivedPrefs = prefs; }, () => {});
+  Promise.all([Promise.race([loading, timeout]), styles]).then(([prefs]) => prefs || arrivedPrefs)
     .then((prefs) => {
       if (!prefs) {
         // Slow storage: open with current state now, apply prefs when they arrive.
@@ -3384,7 +3473,7 @@ function handleShortcutEscape(event) {
     help.remove();
     return;
   }
-  if (searchInputEl && event.target === searchInputEl) {
+  if (searchInputEl && eventOrigin(event) === searchInputEl) {
     if (searchInputEl.value) {
       searchInputEl.value = "";
       searchInputEl.dispatchEvent(new Event("input", { bubbles: true }));

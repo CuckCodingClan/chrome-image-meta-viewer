@@ -31,7 +31,7 @@ const IMAGES={'/a/small.svg':svg(64,48,'red'),'/b/wide.svg':svg(2400,600,'green'
   const toggle=()=>worker.evaluate(async()=>{const tab=(await chrome.tabs.query({})).find(t=>t.url?.startsWith('http://127.0.0.1:'));return chrome.tabs.sendMessage(tab.id,{type:'TOGGLE_IMAGE_META_OVERLAY'});});
   const rows=()=>page.locator('#imv-overlay-root .imv-item');
   const names=()=>page.$$eval('#imv-overlay-root .imv-item .imv-url',els=>els.map(e=>e.textContent));
-  const openFresh=async()=>{await toggle();await rows().first().waitFor();await page.waitForFunction(()=>document.querySelectorAll('#imv-overlay-root .imv-item').length===4);await page.waitForFunction(()=>!document.querySelector('#imv-overlay-root').innerText.includes('loading...'));};
+  const openFresh=async()=>{await toggle();await rows().first().waitFor();await page.waitForFunction(()=>(document.getElementById('imv-overlay-host')?.shadowRoot||document).querySelectorAll('#imv-overlay-root .imv-item').length===4);await page.waitForFunction(()=>!(document.getElementById('imv-overlay-host')?.shadowRoot||document).querySelector('#imv-overlay-root').innerText.includes('loading...'));};
   await page.goto(origin+'/');
   await openFresh();
 
@@ -85,7 +85,7 @@ const IMAGES={'/a/small.svg':svg(64,48,'red'),'/b/wide.svg':svg(2400,600,'green'
   assert.equal(await page.locator('.imv-shortcut-help').count(),0);
   assert.equal(await page.locator('#imv-overlay-root').count(),1,'Escape closes help before overlay');
   await page.keyboard.press('/');
-  assert.equal(await page.evaluate(()=>document.activeElement?.className),'imv-list-search-input');
+  assert.equal(await page.evaluate(()=>(document.activeElement?.shadowRoot?.activeElement||document.activeElement)?.className),'imv-list-search-input');
   await page.keyboard.type('wide');await page.waitForTimeout(200);
   assert.equal(await rows().count(),1);
   await page.keyboard.press('Escape');await page.waitForTimeout(200);
@@ -108,7 +108,8 @@ const IMAGES={'/a/small.svg':svg(64,48,'red'),'/b/wide.svg':svg(2400,600,'green'
   await openFresh().catch(()=>{});
   await rows().first().waitFor();
   assert.equal(await page.$eval('.imv-list-sort-select',e=>e.value),'longEdge');
-  assert.equal(await search.inputValue(),'svg');
+  const storedPrefs=await worker.evaluate(()=>chrome.storage.local.get('imvPrefs'));
+  assert.equal(await search.inputValue(),'svg',`stored: ${JSON.stringify(storedPrefs)}`);
   const width2=await page.$eval('.imv-list',e=>e.offsetWidth);
   assert.ok(Math.abs(width2-width)<=2,`width restored ${width2} vs ${width}`);
   ok(`prefs restored after reload (sort, search, list width ${width2}px)`);

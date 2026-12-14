@@ -5,7 +5,7 @@ const path = require('node:path');
 const { createDocument, FakeEvent } = require('./fake-dom.cjs');
 
 const MODULES = ['modules/shared.js', 'modules/scanner.js', 'modules/prefs.js', 'modules/search-query.js',
-  'modules/selection.js', 'modules/shortcuts.js', 'content.js'];
+  'modules/selection.js', 'modules/shortcuts.js', 'modules/overlay-host.js', 'content.js'];
 
 // options.sendMessage(msg) -> promise; options.storage -> chrome.storage.local-like; options.images -> scan result.
 function loadContent(options = {}) {
@@ -13,6 +13,8 @@ function loadContent(options = {}) {
   const timers = [];
   const context = vm.createContext({
     URL, URLSearchParams, console, Event: FakeEvent, Promise,
+    // Overlay CSS fetch (modules/overlay-host.js); default: two tiny sheets.
+    fetch: options.fetch || (async (url) => ({ ok: true, text: async () => `/* ${url} */` })),
     setTimeout: options.setTimeout || setTimeout, clearTimeout: options.clearTimeout || clearTimeout,
     requestAnimationFrame: options.requestAnimationFrame || ((fn) => setTimeout(fn, 0)),
     cancelAnimationFrame: () => {},

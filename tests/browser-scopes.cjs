@@ -30,7 +30,7 @@ const http=require('node:http');
   await worker.evaluate(async()=>{const tab=(await chrome.tabs.query({})).find(t=>t.url?.startsWith('http://127.0.0.1:'));await chrome.tabs.sendMessage(tab.id,{type:'TOGGLE_IMAGE_META_OVERLAY'})});
   await page.locator('.imv-scope-canvas').waitFor();
   await page.waitForTimeout(800);
-  const attributes=await page.evaluate(()=>['.imv-scope-canvas','.imv-preview-canvas'].map(selector=>document.querySelector(selector).getContext('2d').getContextAttributes().willReadFrequently));
+  const attributes=await page.evaluate(()=>['.imv-scope-canvas','.imv-preview-canvas'].map(selector=>(document.getElementById('imv-overlay-host')?.shadowRoot||document).querySelector(selector).getContext('2d').getContextAttributes().willReadFrequently));
   assert.deepEqual(attributes,[false,false],'Display canvases must remain GPU-friendly; sampling uses separate readback surfaces');
   for(const mode of ['histogram','waveform','vectorscope']){
    await page.locator(`.imv-scope-btn[data-scope="${mode}"]`).click();
@@ -40,14 +40,14 @@ const http=require('node:http');
     await page.locator('.imv-item').filter({has:page.locator('[title$="/blue.svg"]')}).click();
     await page.waitForTimeout(800);
     if(navigation==='fullscreen'){await page.locator('.imv-scope-canvas').click();await page.waitForTimeout(500);}
-    const resizeStyle=navigation==='resize' ? await page.addStyleTag({content:'#imv-overlay-root .imv-scope-canvas { width:600px !important; height:280px !important; max-width:none !important; }'}) : null;
+    const resizeStyle=navigation==='resize' ? await page.evaluateHandle(()=>{const s=document.createElement('style');s.textContent='#imv-overlay-root .imv-scope-canvas { width:600px !important; height:280px !important; max-width:none !important; }';(document.getElementById('imv-overlay-host')?.shadowRoot||document).appendChild(s);return s;}) : null;
     await page.evaluate(()=>{
      window.__scopeFrames=[];
      const probe=document.createElement('canvas');probe.width=96;probe.height=48;
      const probeCtx=probe.getContext('2d',{willReadFrequently:true});
      const start=performance.now();
      function sample(){
-      const c=document.querySelector('.imv-fullscreen-scope') || document.querySelector('.imv-scope-canvas');
+      const r=(document.getElementById('imv-overlay-host')?.shadowRoot||document);const c=r.querySelector('.imv-fullscreen-scope') || r.querySelector('.imv-scope-canvas');
       if(c){probeCtx.clearRect(0,0,96,48);probeCtx.drawImage(c,0,0,96,48);const data=probeCtx.getImageData(0,0,96,48).data;
        let hash=2166136261,alpha=0;for(let i=0;i<data.length;i+=16){hash=Math.imul(hash^data[i],16777619);hash=Math.imul(hash^data[i+1],16777619);hash=Math.imul(hash^data[i+2],16777619);alpha+=data[i+3]}
        window.__scopeFrames.push({time:performance.now()-start,hash,alpha,width:c.width,height:c.height});
@@ -58,7 +58,7 @@ const http=require('node:http');
     if(navigation==='click'||navigation==='resize')await page.locator('.imv-item').filter({has:page.locator('[title$="/red.svg"]')}).click();
     else await page.locator(navigation==='fullscreen'?'.imv-fullscreen-scope':'.imv-scope-canvas').dispatchEvent('wheel',{deltaY:120,bubbles:true,cancelable:true});
     await page.waitForTimeout(1000);
-    const attributesAfterSwitch=await page.evaluate(()=>['.imv-scope-canvas','.imv-preview-canvas'].map(selector=>document.querySelector(selector).getContext('2d').getContextAttributes().willReadFrequently));
+    const attributesAfterSwitch=await page.evaluate(()=>['.imv-scope-canvas','.imv-preview-canvas'].map(selector=>(document.getElementById('imv-overlay-host')?.shadowRoot||document).querySelector(selector).getContext('2d').getContextAttributes().willReadFrequently));
     assert.deepEqual(attributesAfterSwitch,[false,false],'Frame carry must not force CPU rendering on drawing-only canvases');
     if(mode!=='histogram' && (process.env.GPU_SOFTWARE || process.env.DISABLE_SCOPE_GPU)){
       const backend=await page.locator('.imv-scope-canvas').getAttribute('data-imv-trace-backend');

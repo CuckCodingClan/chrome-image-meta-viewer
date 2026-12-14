@@ -34,7 +34,7 @@ const fs=require('node:fs'),path=require('node:path'),os=require('node:os'),http
   await devtools.send('Network.setCacheDisabled',{cacheDisabled:true});
   const worker=context.serviceWorkers()[0] || await context.waitForEvent('serviceworker');
   await page.goto(`http://127.0.0.1:${server.address().port}/`);
-  await page.evaluate(()=>{window.__renders=[];document.addEventListener('imv-scope-rendered',e=>window.__renders.push({time:performance.now(),file:document.querySelector('.imv-kv-row[data-key="fileName"] .imv-kv-value')?.textContent,quality:e.detail.quality}),true)});
+  await page.evaluate(()=>{window.__renders=[];document.addEventListener('imv-scope-rendered',e=>window.__renders.push({time:performance.now(),file:(document.getElementById('imv-overlay-host')?.shadowRoot||document).querySelector('.imv-kv-row[data-key="fileName"] .imv-kv-value')?.textContent,quality:e.detail.quality}),true)});
   await worker.evaluate(()=>{const original=globalThis.fetch;globalThis.__benchmarkFetchCalls=0;globalThis.fetch=(...args)=>{globalThis.__benchmarkFetchCalls++;return original(...args)}});
   const openedAt=await page.evaluate(()=>performance.now());
   await worker.evaluate(async()=>{const tab=(await chrome.tabs.query({})).find(t=>t.url?.startsWith('http://127.0.0.1:'));await chrome.tabs.sendMessage(tab.id,{type:'TOGGLE_IMAGE_META_OVERLAY'})});
@@ -43,7 +43,7 @@ const fs=require('node:fs'),path=require('node:path'),os=require('node:os'),http
   await page.waitForTimeout(1000);
   // Force overflow off/on without changing the scope or its column width.
   const layout=await page.evaluate(async()=>{
-   const side=document.querySelector('.imv-preview-side'),scope=side.querySelector('.imv-scope-card');
+   const side=(document.getElementById('imv-overlay-host')?.shadowRoot||document).querySelector('.imv-preview-side'),scope=side.querySelector('.imv-scope-card');
    const hidden=[...side.children].filter(el=>el!==scope);hidden.forEach(el=>el.style.display='none');
    await new Promise(r=>requestAnimationFrame(r));
    const before={width:scope.getBoundingClientRect().width,overflow:side.scrollHeight>side.clientHeight,client:side.clientWidth};
