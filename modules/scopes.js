@@ -18,16 +18,29 @@
   const easeInOutCubic = (t) => (t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2);
   const DEFAULT_SCOPE_BG = "#1b1e22";
 
-  function getThemeColor(varName, fallback) {
-    const root = document.documentElement;
-    if (!root || !window.getComputedStyle) return fallback;
+  // Theme variables live on #imv-overlay-root (not the page's :root). Read them
+  // once per overlay root: getComputedStyle forces a style flush, and the theme
+  // does not change while the overlay is open.
+  const themeColorCache = new WeakMap();
+  function getOverlayRoot(canvasEl) {
+    const fromCanvas = canvasEl?.closest?.("#imv-overlay-root");
+    if (fromCanvas) return fromCanvas;
+    return typeof document !== "undefined" ? document.getElementById?.("imv-overlay-root") || null : null;
+  }
+  function getThemeColor(varName, fallback, canvasEl) {
+    const root = getOverlayRoot(canvasEl);
+    if (!root || typeof window === "undefined" || !window.getComputedStyle) return fallback;
+    let colors = themeColorCache.get(root);
+    if (!colors) { colors = new Map(); themeColorCache.set(root, colors); }
+    if (colors.has(varName)) return colors.get(varName);
     const value = window.getComputedStyle(root).getPropertyValue(varName);
-    const trimmed = String(value || "").trim();
-    return trimmed || fallback;
+    const resolved = String(value || "").trim() || fallback;
+    colors.set(varName, resolved);
+    return resolved;
   }
 
-  function getScopeBackgroundColor() {
-    return getThemeColor("--imv-color-surface-soft", DEFAULT_SCOPE_BG);
+  function getScopeBackgroundColor(canvasEl) {
+    return getThemeColor("--imv-color-surface-soft", DEFAULT_SCOPE_BG, canvasEl);
   }
 
   function getFullscreenRenderScale(canvasEl, fallback = 1) {
@@ -266,7 +279,7 @@
       if (noteEl) noteEl.textContent = "Histogram unavailable.";
       return;
     }
-    const scopeBg = getScopeBackgroundColor();
+    const scopeBg = getScopeBackgroundColor(canvasEl);
 
     // Apply a lightweight Gaussian-like smoothing to reduce jagged spikes.
     const kernel = [1, 4, 6, 4, 1];
@@ -465,7 +478,7 @@
       if (noteEl) noteEl.textContent = "Waveform unavailable.";
       return;
     }
-    const scopeBg = getScopeBackgroundColor();
+    const scopeBg = getScopeBackgroundColor(canvasEl);
     cancelScopeBlendAnimation(canvasEl);
     const cacheKey = scopeFrameKey(canvasEl, "waveform", sampleW, sampleH, width, height,
       traceBrightness, guideBrightness, scopeBg, renderScale);
@@ -656,7 +669,7 @@
       if (noteEl) noteEl.textContent = "Vectorscope unavailable.";
       return;
     }
-    const scopeBg = getScopeBackgroundColor();
+    const scopeBg = getScopeBackgroundColor(canvasEl);
     cancelScopeBlendAnimation(canvasEl);
     const cacheKey = scopeFrameKey(canvasEl, "vectorscope", sampleW, sampleH, width, height,
       traceBrightness, graticuleBrightness, scopeBg, renderScale);

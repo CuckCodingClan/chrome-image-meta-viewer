@@ -1,4 +1,5 @@
-:root {
+/* Theme variables are scoped to the overlay, so pages never inherit them. */
+#imv-overlay-root {
   --imv-color-primary: #c2c8d0;
   --imv-color-secondary: #a1a7af;
   --imv-color-text: #e7edf4;
