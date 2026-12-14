@@ -215,3 +215,12 @@ test('R14: the audit GIF/BMP truncation cases return partial info', () => {
   const info = parseImageInfo(ab(bmp), 'image/bmp');
   assert.equal(info.width, 5); assert.equal(info.height, 4); assert.equal(info.compression, 'BI_RGB'); assert.equal(info._error, undefined);
 });
+
+test('R22: AVIF ftyp with a huge declared size is clamped', async () => {
+  const { parseAvifHeifInfo } = await import('../modules/image-parsers/avif-heif.js');
+  const bytes = Buffer.alloc(32 * 1048576);
+  bytes.writeUInt32BE(0xffffffff, 0); bytes.write('ftypavif', 4);
+  const { out, ms } = timed(() => parseAvifHeifInfo(ab(bytes)));
+  assert.ok(ms < 100, `took ${ms} ms`);
+  assert.equal(out.format, 'avif');
+});
