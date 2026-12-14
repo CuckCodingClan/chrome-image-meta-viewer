@@ -2604,7 +2604,12 @@ function closeOverlay() {
   if (!overlayRoot || overlayClosing) return;
 
   closeFullscreenImage();
-  imvPrefsSaver?.flush();
+  if (imvPrefsLoaded) {
+    imvPrefsSaver?.flush();
+  } else if (imvPrefsOpenSnapshot) {
+    // Prefs still loading: remember the user's state; applyLatePrefs merges it.
+    imvPrefsCloseSnapshot = snapshotUserPrefs();
+  }
   clearQueuedListWork();
   cancelListRefresh();
   if (listSearchDebounceTimer) {
@@ -2971,6 +2976,14 @@ let imvPrefsPendingSrc;
 let savedTypeFilters = null;
 let listColumnWidth = imvPrefs?.DEFAULTS?.listWidth || 340;
 let savedSearchQueryText = null;
+// False while a prefs load is pending: saves wait for it, so defaults never
+// overwrite stored prefs.
+let imvPrefsLoaded = true;
+let imvPrefsSaveDeferred = false;
+// What the user-facing state looked like when the overlay opened before prefs
+// arrived; fields that differ later were changed by the user.
+let imvPrefsOpenSnapshot = null;
+let imvPrefsCloseSnapshot = null;
 
 function collectPrefs() {
   return {
@@ -2985,8 +2998,19 @@ function collectPrefs() {
   };
 }
 
+// Raw prefs as the user set them; listTypeFilters is null until the user picks
+// filters (the live set also shrinks to the types a page has).
+function snapshotUserPrefs() {
+  return { ...collectPrefs(), listTypeFilters: savedTypeFilters ? savedTypeFilters.slice() : null };
+}
+
 function schedulePrefsSave() {
-  imvPrefsSaver?.schedule(collectPrefs);
+  if (!imvPrefsSaver) return;
+  if (!imvPrefsLoaded) {
+    imvPrefsSaveDeferred = true;
+    return;
+  }
+  imvPrefsSaver.schedule(collectPrefs);
 }
 
 function rememberTypeFilters(exclusive) {
@@ -3017,6 +3041,10 @@ function openOverlayWithPrefs(initialSelectedSrc) {
   imvPrefsPendingSrc = initialSelectedSrc || imvPrefsPendingSrc;
   if (imvPrefsLoading) return;
   imvPrefsLoading = true;
+  imvPrefsLoaded = false;
+  imvPrefsSaveDeferred = false;
+  imvPrefsOpenSnapshot = null;
+  imvPrefsCloseSnapshot = null;
   const loading = imvPrefs.load(imvPrefsStorage);
   const timeout = new Promise((resolve) => setTimeout(() => resolve(null), IMV_PREFS_LOAD_TIMEOUT_MS));
   Promise.race([loading, timeout])
@@ -3028,30 +3056,52 @@ function openOverlayWithPrefs(initialSelectedSrc) {
       }
       applyPrefsToState(prefs);
       imvPrefsSaver.markSaved(prefs);
+      imvPrefsLoaded = true;
     })
-    .catch(() => {})
+    .catch(() => { imvPrefsLoaded = true; })
     .finally(() => {
       imvPrefsLoading = false;
       const src = imvPrefsPendingSrc;
       imvPrefsPendingSrc = undefined;
       if (!overlayRoot) openOverlay(src);
+      if (!imvPrefsLoaded && overlayRoot) imvPrefsOpenSnapshot = snapshotUserPrefs();
     });
 }
 
 function applyLatePrefs(prefs) {
-  if (!overlayRoot || overlayClosing || !listEl) return;
-  applyPrefsToState(prefs);
+  const isOpen = Boolean(overlayRoot && !overlayClosing && listEl);
+  const baseline = imvPrefsOpenSnapshot;
+  const current = isOpen ? snapshotUserPrefs() : imvPrefsCloseSnapshot;
+  const touched = baseline && current ? imvPrefs.changedFields(baseline, current) : [];
+  const merged = touched.length ? imvPrefs.mergeLatePrefs(prefs, current, touched) : prefs;
+  imvPrefsOpenSnapshot = null;
+  imvPrefsCloseSnapshot = null;
+  imvPrefsLoaded = true;
   imvPrefsSaver.markSaved(prefs);
+  if (!isOpen) {
+    // Closed before the prefs arrived: keep what the user changed meanwhile.
+    if (touched.length) {
+      imvPrefsSaver.schedule(merged);
+      imvPrefsSaver.flush();
+    }
+    return;
+  }
+  const typedQuery = searchInputEl ? String(searchInputEl.value || "") : null;
+  applyPrefsToState(merged);
   if (sortSelectEl) sortSelectEl.value = listSortKey;
-  if (searchModeSelectEl) {
+  if (searchModeSelectEl && searchModeSelectEl.value !== listSearchMode) {
     searchModeSelectEl.value = listSearchMode;
     searchModeSelectEl.dispatchEvent(new Event("change"));
   }
-  if (searchInputEl) searchInputEl.value = savedSearchQueryText ?? listSearchQuery;
+  const queryText = savedSearchQueryText ?? listSearchQuery;
+  // Never rewrite the box while it holds what the user typed.
+  if (searchInputEl && !touched.includes("listSearchQuery") && typedQuery !== queryText) searchInputEl.value = queryText;
   savedSearchQueryText = null;
   if (showVariantsToggleEl) showVariantsToggleEl.checked = showImageVariants;
   listEl.parentElement?.style.setProperty("--imv-list-width", `${listColumnWidth}px`);
   renderList(lastScannedImages, selectedImageSrc);
+  if (touched.length || imvPrefsSaveDeferred) schedulePrefsSave();
+  imvPrefsSaveDeferred = false;
 }
 
 function setupPrefsHooks(root, body) {
