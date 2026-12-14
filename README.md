@@ -258,3 +258,9 @@ Waveform/vectorscope release verification: **48 regression tests passed**, all 1
   detail Image section (capture dates: "Captured"). The raw header stays visible in "Raw Fetch Info".
 - File sizes, percentages and decimal aspect ratios use `Intl.NumberFormat` with the browser locale
   (`ImageMetaShared.formatNumber`), so decimals are consistently commas or dots.
+- ZIP export in the overlay: while an export runs, Download All and the selection bar's Download
+  show `Exporting 12/40…` and are disabled (re-enabled when it finishes, fails or the overlay closes;
+  progress messages after closing are ignored). The status line then reads e.g.
+  `ZIP started: 38/40 images (2 failed: not an image, timeout)` with failure reasons grouped
+  (`3× timeout`); the export response carries `failureReasons` (one per failed item). A second
+  export says `Export already running.` (`modules/export-progress.js`).

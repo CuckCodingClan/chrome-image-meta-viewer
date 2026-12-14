@@ -35,6 +35,7 @@
         "modules/selection.js",
         "modules/shortcuts.js",
         "modules/overlay-host.js",
+        "modules/export-progress.js",
         "content.js"
       ],
       "run_at": "document_idle"

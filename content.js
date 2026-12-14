@@ -2475,30 +2475,26 @@ function updateSelectedRow(selectedSrc) {
 }
 
 let zipExportInFlight = false;
+const exportProgress = globalThis.ImageMetaExportProgress?.createController(); // button progress (modules/export-progress.js)
 
 // Sends one DOWNLOAD_IMAGES_ZIP at a time; a second request while one runs is
 // refused with a status message instead of starting another export.
 async function runZipExport(exportImages, label) {
   if (zipExportInFlight) {
-    setStatusMessage("A ZIP export is already running.");
+    setStatusMessage("Export already running.");
     return false;
   }
   zipExportInFlight = true;
   setStatusMessage(`Preparing ZIP for ${exportImages.length} ${label} image(s)...`);
+  exportProgress?.begin(exportImages.length);
   try {
     const result = await chrome.runtime.sendMessage({ type: "DOWNLOAD_IMAGES_ZIP", images: exportImages });
-    if (result?.error) {
-      setStatusMessage(`ZIP export failed: ${result.error}`);
-      return true;
-    }
-    setStatusMessage(
-      `ZIP download started with ${result?.started ?? 0}/${result?.total ?? exportImages.length} ${label} image(s).` +
-      ((result?.failed ?? 0) > 0 ? ` Failed: ${result.failed}.` : "")
-    );
+    setStatusMessage(globalThis.ImageMetaExportProgress.formatOutcome(result, exportImages.length));
   } catch (e) {
     setStatusMessage(`ZIP export failed: ${String(e)}`);
   } finally {
     zipExportInFlight = false;
+    exportProgress?.end();
   }
   return true;
 }
@@ -2617,6 +2613,7 @@ function createSelectionBar() {
     btn.textContent = label;
     btn.title = title;
     btn.addEventListener("click", () => handler());
+    if (handler === downloadSelectedImages) exportProgress?.track(btn);
     selectionBarEl.appendChild(btn);
   }
   return selectionBarEl;
@@ -2775,6 +2772,7 @@ function closeOverlay() {
   }
   clearQueuedListWork();
   cancelListRefresh();
+  exportProgress?.end(); // re-enable Download buttons; later progress messages are ignored
   if (listSearchDebounceTimer) {
     clearTimeout(listSearchDebounceTimer);
     listSearchDebounceTimer = null;
@@ -3095,6 +3093,7 @@ function openOverlay(initialSelectedSrc) {
   setButtonIcon(downloadBtn, "download-all.svg", "ZIP");
   downloadBtn.appendChild(document.createTextNode("Download All"));
   downloadBtn.addEventListener("click", downloadAllImages);
+  exportProgress?.track(downloadBtn);
   listActionRow.appendChild(downloadBtn);
 
   filterButtons.clear();
@@ -3644,6 +3643,10 @@ function openOverlayForImage(srcUrl) {
 }
 
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
+  if (msg?.type === "IMV_EXPORT_PROGRESS") {
+    if (overlayRoot && !overlayClosing) exportProgress?.progress(msg.done, msg.total);
+    return;
+  }
   if (msg?.type === "TOGGLE_IMAGE_META_OVERLAY") {
     toggleOverlay();
     sendResponse({ ok: true });

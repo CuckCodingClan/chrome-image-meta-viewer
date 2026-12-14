@@ -96,6 +96,9 @@ test('R16 non-image bodies (200 text/html, JSON) are skipped with a reason; blob
   const result = await w.exportZip([...srcs, 'blob:https://page.test/0b1c'].map((src) => ({ src })));
   assert.equal(result.started, 2, JSON.stringify(result));
   assert.equal(result.failed, 4);
+  assert.equal(result.failureReasons.length, 4, 'one reason per failed item for the overlay status');
+  assert.match(result.failureReasons[0], /Not an image \(text\/html\)/);
+  assert.match(result.failureReasons[3], /blob: URLs/);
   const entries = w.zipOf();
   assert.deepEqual(entries.map((e) => e.name).slice(0, 2), ['001_ok.jpg', '005_svg.svg']);
   const items = summaryOf(entries).items;
