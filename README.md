@@ -199,3 +199,16 @@ Waveform/vectorscope release verification: **48 regression tests passed**, all 1
   `BASELINE=1` for old layout, and `RESULT_PATH` to write JSON evidence.
 - Native scrollbars are enabled explicitly in UI tests: Playwright's default
   `--hide-scrollbars` would otherwise hide the layout regression.
+
+## Round 2 fixes
+
+- Parsers: EXIF/TIFF value expansion has a per-parse budget (1024 entries, large values up to ~4 chars per
+  source byte, max 4 MiB of JSON). Values beyond it appear as `{ truncated, count, first }` and the EXIF
+  object gets `_truncated` counts. `parseTiffInfo` reads only the tags it uses.
+- Parsers: BYTE/UNDEFINED EXIF values of 65+ bytes (MakerNote, PrintIM, ...) are returned losslessly as
+  `{ bytes, hex }`; text-like tags (ExifVersion, UserComment, ComponentsConfiguration, XP*, GPS
+  processing method) keep the number-array form.
+- Parsers: XMP extraction is linear (indexOf scans with the same match rules as before) and XMP text
+  is capped at 16 MiB per file; real Photoshop XMP (several MiB) still parses completely.
+- Parsers: truncated GIF/BMP no longer throw; any parser throw becomes `imageInfo._error` instead of a
+  failed metadata response or a missing ZIP entry. AVIF/HEIF `ftyp` size is clamped to 4 KiB.
