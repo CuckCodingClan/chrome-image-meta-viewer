@@ -127,3 +127,28 @@
   max-width: 100%;
   justify-self: center;
 }
+
+/* Shown instead of a stale frame when this image's pixels cannot be read. */
+.imv-scope-note {
+  position: absolute;
+  left: 16px;
+  right: 16px;
+  bottom: 16px;
+  z-index: 2;
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--imv-color-surface) 92%, transparent);
+  color: var(--imv-color-text);
+  font-size: 12px;
+  line-height: 1.35;
+  text-align: center;
+  pointer-events: none;
+}
+
+.imv-scope-note[hidden] {
+  display: none;
+}
+
+.imv-scope-canvas.is-pixels-unavailable {
+  opacity: 0.35;
+}

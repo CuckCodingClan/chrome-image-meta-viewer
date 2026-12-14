@@ -18,16 +18,29 @@
   const easeInOutCubic = (t) => (t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2);
   const DEFAULT_SCOPE_BG = "#1b1e22";
 
-  function getThemeColor(varName, fallback) {
-    const root = document.documentElement;
-    if (!root || !window.getComputedStyle) return fallback;
+  // Theme variables live on #imv-overlay-root (not the page's :root). Read them
+  // once per overlay root: getComputedStyle forces a style flush, and the theme
+  // does not change while the overlay is open.
+  const themeColorCache = new WeakMap();
+  function getOverlayRoot(canvasEl) {
+    const fromCanvas = canvasEl?.closest?.("#imv-overlay-root");
+    if (fromCanvas) return fromCanvas;
+    return typeof document !== "undefined" ? document.getElementById?.("imv-overlay-root") || null : null;
+  }
+  function getThemeColor(varName, fallback, canvasEl) {
+    const root = getOverlayRoot(canvasEl);
+    if (!root || typeof window === "undefined" || !window.getComputedStyle) return fallback;
+    let colors = themeColorCache.get(root);
+    if (!colors) { colors = new Map(); themeColorCache.set(root, colors); }
+    if (colors.has(varName)) return colors.get(varName);
     const value = window.getComputedStyle(root).getPropertyValue(varName);
-    const trimmed = String(value || "").trim();
-    return trimmed || fallback;
+    const resolved = String(value || "").trim() || fallback;
+    colors.set(varName, resolved);
+    return resolved;
   }
 
-  function getScopeBackgroundColor() {
-    return getThemeColor("--imv-color-surface-soft", DEFAULT_SCOPE_BG);
+  function getScopeBackgroundColor(canvasEl) {
+    return getThemeColor("--imv-color-surface-soft", DEFAULT_SCOPE_BG, canvasEl);
   }
 
   function getFullscreenRenderScale(canvasEl, fallback = 1) {
@@ -57,6 +70,7 @@
     return frame;
   }
 
+  const openSettingsControllers = new Set();
   const scopeFrameCache = new Map();
   let scopeFrameCacheBytes = 0;
   const SCOPE_FRAME_CACHE_BYTES = 32 * 1024 * 1024;
@@ -127,7 +141,7 @@
     tick(start);
   }
 
-  function sampleImagePixels(imageEl, quality = "hq") {
+  function prepareSampleCanvas(imageEl, quality) {
     const profile = SAMPLE_PROFILES[quality] || SAMPLE_PROFILES.hq;
     const targetW = profile.targetW;
     const maxSamplePixels = profile.maxSamplePixels;
@@ -144,14 +158,67 @@
     sampleCanvas.width = sampleW;
     sampleCanvas.height = sampleH;
     const sampleCtx = sampleCanvas.getContext("2d", { willReadFrequently: true });
-    if (!sampleCtx) return { error: "Scopes unavailable." };
+    return { sampleCtx, sampleW, sampleH };
+  }
 
+  function sampleReadError(error) {
+    const reason = error?.name === "SecurityError" ? "cross-origin image" : "image could not be read";
+    return { error: `Scopes unavailable (${reason}).`, reason };
+  }
+
+  // Full readback: only the histogram needs every pixel.
+  function sampleImagePixels(imageEl, quality = "hq") {
+    const { sampleCtx, sampleW, sampleH } = prepareSampleCanvas(imageEl, quality);
+    if (!sampleCtx) return { error: "Scopes unavailable.", reason: "canvas unavailable" };
     try {
       sampleCtx.drawImage(imageEl, 0, 0, sampleW, sampleH);
       const data = sampleCtx.getImageData(0, 0, sampleW, sampleH).data;
-      return { data, sampleW, sampleH, quality };
-    } catch {
-      return { error: "Scopes unavailable (cross-origin image)." };
+      return { data, sampleW, sampleH, quality, rowSlots: null };
+    } catch (error) {
+      return sampleReadError(error);
+    }
+  }
+
+  // Every row the waveform (floor(h/90) lattice plus its clamped nine-tap
+  // halo) and the vectorscope (floor(h/80) lattice) read. No other row is ever
+  // touched by either trace, CPU or GPU.
+  function traceSampleRows(sampleH) {
+    const rows = new Set();
+    const waveStep = Math.max(1, Math.floor(sampleH / 90));
+    const waveRows = Math.ceil(sampleH / waveStep);
+    for (let gy = -2; gy < waveRows + 2; gy += 1) rows.add(Math.max(0, Math.min(sampleH - 1, gy * waveStep)));
+    const vectorStep = Math.max(1, Math.floor(sampleH / 80));
+    for (let y = 0; y < sampleH; y += vectorStep) rows.add(y);
+    return [...rows].sort((a, b) => a - b);
+  }
+
+  // Trace readback: the same downscale as sampleImagePixels, but only the rows
+  // above are copied (about 1 MB at HQ instead of ~20 MiB). rowSlots maps a
+  // sample row to its row in the compact buffer (-1 = not read); null means
+  // the buffer holds every row.
+  function sampleImageRows(imageEl, quality = "hq") {
+    const { sampleCtx, sampleW, sampleH } = prepareSampleCanvas(imageEl, quality);
+    if (!sampleCtx) return { error: "Scopes unavailable.", reason: "canvas unavailable" };
+    try {
+      sampleCtx.drawImage(imageEl, 0, 0, sampleW, sampleH);
+      const rows = traceSampleRows(sampleH);
+      if (rows.length >= sampleH) {
+        const data = sampleCtx.getImageData(0, 0, sampleW, sampleH).data;
+        return { data, sampleW, sampleH, quality, rowSlots: null };
+      }
+      const rowBytes = sampleW * 4;
+      const data = new Uint8ClampedArray(rows.length * rowBytes);
+      const rowSlots = new Int32Array(sampleH).fill(-1);
+      for (let i = 0; i < rows.length;) {
+        let j = i;
+        while (j + 1 < rows.length && rows[j + 1] === rows[j] + 1) j += 1;
+        data.set(sampleCtx.getImageData(0, rows[i], sampleW, j - i + 1).data, i * rowBytes);
+        for (let k = i; k <= j; k += 1) rowSlots[rows[k]] = k;
+        i = j + 1;
+      }
+      return { data, sampleW, sampleH, quality, rowSlots };
+    } catch (error) {
+      return sampleReadError(error);
     }
   }
 
@@ -266,7 +333,7 @@
       if (noteEl) noteEl.textContent = "Histogram unavailable.";
       return;
     }
-    const scopeBg = getScopeBackgroundColor();
+    const scopeBg = getScopeBackgroundColor(canvasEl);
 
     // Apply a lightweight Gaussian-like smoothing to reduce jagged spikes.
     const kernel = [1, 4, 6, 4, 1];
@@ -444,8 +511,11 @@
     traceBrightness = 1,
     guideBrightness = 1,
     shadowLift = 32,
-    animate = false
+    animate = false,
+    rowSlots = null
   ) {
+    const rowBytes = sampleW * 4;
+    const rowBase = rowSlots ? (y) => rowSlots[y] * rowBytes : (y) => y * rowBytes;
     const fullscreenBoost = getFullscreenRenderScale(canvasEl, 1.55);
     const renderScale = 1.5 * fullscreenBoost;
     const width = Math.max(256, Math.round((canvasEl.clientWidth || 256) * renderScale));
@@ -465,7 +535,7 @@
       if (noteEl) noteEl.textContent = "Waveform unavailable.";
       return;
     }
-    const scopeBg = getScopeBackgroundColor();
+    const scopeBg = getScopeBackgroundColor(canvasEl);
     cancelScopeBlendAnimation(canvasEl);
     const cacheKey = scopeFrameKey(canvasEl, "waveform", sampleW, sampleH, width, height,
       traceBrightness, guideBrightness, scopeBg, renderScale);
@@ -522,10 +592,9 @@
     const drawAnalogConnectors = () => {
       let gpuTrace = null;
       try {
-        gpuTrace = global.ImageMetaScopeGpu?.renderWaveformTrace?.(
-          pixelData, sampleW, sampleH,
-          { width, height, plotLeft, plotWidth, traceBrightness, renderScale }
-        );
+        const gpuOptions = { width, height, plotLeft, plotWidth, traceBrightness, renderScale };
+        if (rowSlots) gpuOptions.rowSlots = rowSlots;
+        gpuTrace = global.ImageMetaScopeGpu?.renderWaveformTrace?.(pixelData, sampleW, sampleH, gpuOptions);
       } catch { /* Preserve the complete CPU path on driver/context errors. */ }
       canvasEl.dataset.imvTraceBackend = gpuTrace ? "webgl" : "canvas2d";
       if (gpuTrace) { ctx.drawImage(gpuTrace, 0, 0); return; }
@@ -539,12 +608,6 @@
       ctx.lineJoin = "round";
       ctx.lineCap = "butt";
       const clamp255 = (v) => Math.max(0, Math.min(255, Math.round(v)));
-      const getPixelLuma = (x, y) => {
-        const sx = clamp(x, 0, sampleW - 1);
-        const sy = clamp(y, 0, sampleH - 1);
-        const sidx = (sy * sampleW + sx) * 4;
-        return (0.2126 * pixelData[sidx] + 0.7152 * pixelData[sidx + 1] + 0.0722 * pixelData[sidx + 2]);
-      };
       const lowPassMix = 0.5;
       // All nine taps lie on the same regular sampling lattice (with clamped
       // edge taps). Cache doubles, not Float32: retain the original luma math
@@ -555,12 +618,15 @@
       const luma = new Float64Array((rows + 4) * stride);
       for (let gy = -2; gy < rows + 2; gy += 1) {
         const offset = (gy + 2) * stride;
+        const base = rowBase(clamp(gy * rowStep, 0, sampleH - 1));
         for (let gx = -2; gx < columns + 2; gx += 1) {
-          luma[offset + gx + 2] = getPixelLuma(gx * xStep, gy * rowStep);
+          const sidx = base + clamp(gx * xStep, 0, sampleW - 1) * 4;
+          luma[offset + gx + 2] = (0.2126 * pixelData[sidx] + 0.7152 * pixelData[sidx + 1] + 0.0722 * pixelData[sidx + 2]);
         }
       }
 
       for (let y = 0; y < sampleH; y += rowStep) {
+        const base = rowBase(y);
         let hasPrev = false;
         let prevPx = 0;
         let prevPy = 0;
@@ -568,7 +634,7 @@
         let prevG = 0;
         let prevB = 0;
         for (let x = 0; x < sampleW; x += xStep) {
-          const idx = (y * sampleW + x) * 4;
+          const idx = base + x * 4;
           const r = pixelData[idx];
           const g = pixelData[idx + 1];
           const b = pixelData[idx + 2];
@@ -634,8 +700,11 @@
     noteEl,
     traceBrightness = 1,
     graticuleBrightness = 1,
-    animate = false
+    animate = false,
+    rowSlots = null
   ) {
+    const rowBytes = sampleW * 4;
+    const rowBase = rowSlots ? (y) => rowSlots[y] * rowBytes : (y) => y * rowBytes;
     const fullscreenBoost = getFullscreenRenderScale(canvasEl, 1.5);
     const renderScale = 1.6 * fullscreenBoost;
     const uiScale = Math.max(1, Math.min(4, fullscreenBoost));
@@ -656,7 +725,7 @@
       if (noteEl) noteEl.textContent = "Vectorscope unavailable.";
       return;
     }
-    const scopeBg = getScopeBackgroundColor();
+    const scopeBg = getScopeBackgroundColor(canvasEl);
     cancelScopeBlendAnimation(canvasEl);
     const cacheKey = scopeFrameKey(canvasEl, "vectorscope", sampleW, sampleH, width, height,
       traceBrightness, graticuleBrightness, scopeBg, renderScale);
@@ -718,13 +787,14 @@
       ctx.lineCap = "round";
       ctx.lineWidth = 0.9 * uiScale;
       for (let y = 0; y < sampleH; y += rowStep) {
+        const base = rowBase(y);
         let hasPrev = false;
         let prevX = 0;
         let prevY = 0;
         let prevCbOff = 0;
         let prevCrOff = 0;
         for (let x = 0; x < sampleW; x += xStep) {
-          const i = (y * sampleW + x) * 4;
+          const i = base + x * 4;
           const r = pixelData[i];
           const g = pixelData[i + 1];
           const b = pixelData[i + 2];
@@ -768,10 +838,9 @@
     // The backend returns null when WebGL is unavailable or loses its context.
     let gpuTrace = null;
     try {
-      gpuTrace = global.ImageMetaScopeGpu?.renderVectorscopeTrace?.(
-        pixelData, sampleW, sampleH,
-        { width, height, xMin, xMax, yMin, yMax, traceBrightness, uiScale }
-      );
+      const gpuOptions = { width, height, xMin, xMax, yMin, yMax, traceBrightness, uiScale };
+      if (rowSlots) gpuOptions.rowSlots = rowSlots;
+      gpuTrace = global.ImageMetaScopeGpu?.renderVectorscopeTrace?.(pixelData, sampleW, sampleH, gpuOptions);
     } catch {
       // Driver/backend failures must never suppress the CPU trace or guides.
     }
@@ -849,7 +918,8 @@
         noteEl,
         scopeTraceBrightness,
         scopeGuideBrightness,
-        animate
+        animate,
+        sample.rowSlots || null
       );
       return;
     }
@@ -868,11 +938,34 @@
         scopeTraceBrightness,
         scopeGuideBrightness,
         waveformShadowLift,
-        animate
+        animate,
+        sample.rowSlots || null
       );
       return;
     }
+    // Row-only trace samples never reach the histogram (it bins every pixel).
+    if (sample.rowSlots) return;
     drawHistogramFromPixels(sample.data, canvasEl, noteEl, animate);
+  }
+
+  function cancelScopeAnimations(canvasEl) {
+    const previous = histogramAnimFrames.get(canvasEl);
+    if (previous) cancelAnimationFrame(previous.rafId);
+    histogramAnimFrames.delete(canvasEl);
+    cancelScopeBlendAnimation(canvasEl);
+  }
+
+  // Paint the plain scope background over a carried/stale frame (size kept, so
+  // the layout does not jump). The next real image then blends in from it.
+  function clearScopeCanvas(canvasEl) {
+    lastHistogramNorm = null;
+    try {
+      const ctx = canvasEl.getContext?.("2d", { willReadFrequently: false });
+      if (!ctx) return;
+      ctx.clearRect(0, 0, canvasEl.width, canvasEl.height);
+      ctx.fillStyle = getScopeBackgroundColor(canvasEl);
+      ctx.fillRect(0, 0, canvasEl.width, canvasEl.height);
+    } catch { /* A lost/unavailable context must not break navigation. */ }
   }
 
   function attachScopeSwitcher(
@@ -890,7 +983,11 @@
     scopeCanvas.dataset.imvSourceKey = previewImage.dataset?.imvSourceKey || previewImage.src || "";
     scopeCanvas.dataset.imvNoCache = previewImage.dataset?.imvNoCache || "0";
     let activeScope = selectedScopeType;
-    let sample = null;
+    // Histogram: full fast sample. Waveform/vectorscope: row-only samples at
+    // the requested quality. sampleQuality is the highest pass rendered so far.
+    let histSample = null;
+    let traceSample = null;
+    let traceQuality = "none";
     let sampleQuality = "none";
     let hqTimerId = 0;
 
@@ -906,22 +1003,66 @@
       hqTimerId = 0;
     };
 
+    const QUALITY_RANK = { none: 0, fast: 1, hq: 2, fullscreen: 3 };
+    const raiseQuality = (quality) => {
+      if (QUALITY_RANK[quality] > QUALITY_RANK[sampleQuality]) sampleQuality = quality;
+    };
+    // Failures are never cached, so a later render can still succeed.
     const getSample = (targetQuality) => {
-      if (sample && sampleQuality === targetQuality) return sample;
-      if (sample && sampleQuality === "fullscreen" && targetQuality !== "fullscreen") return sample;
-      if (sample && sampleQuality === "hq" && targetQuality === "fast") return sample;
-      const next = sampleImagePixels(previewImage, targetQuality);
-      sample = next;
-      sampleQuality = targetQuality;
+      if (activeScope === "histogram") {
+        // The smoothed 256-bin histogram of the 1200 px sample matches the HQ
+        // one; a full HQ readback would cost ~20 MiB per image.
+        const next = histSample || sampleImagePixels(previewImage, "fast");
+        if (next.error) return next;
+        histSample = next;
+        raiseQuality(targetQuality);
+        return next;
+      }
+      if (traceSample && QUALITY_RANK[traceQuality] >= QUALITY_RANK[targetQuality]) {
+        raiseQuality(targetQuality);
+        return traceSample;
+      }
+      const next = sampleImageRows(previewImage, targetQuality);
+      if (next.error) return next;
+      traceSample = next;
+      traceQuality = targetQuality;
+      raiseQuality(targetQuality);
       return next;
     };
 
-    const dispatchScopeRendered = (animate) => {
+    const dispatchScopeRendered = (animate, unavailable = false) => {
       scopeCanvas.dispatchEvent(
         new CustomEvent("imv-scope-rendered", {
-          detail: { scope: activeScope, animate: Boolean(animate), quality: sampleQuality }
+          detail: { scope: activeScope, animate: Boolean(animate), quality: sampleQuality, unavailable }
         })
       );
+    };
+
+    // Never leave the previous image's carried frame on screen when this
+    // image's pixels cannot be read: clear it and say why.
+    const pixelsUnavailableText = (reason) => {
+      const hint = String(previewImage.dataset?.imvPixelsHint || "").trim();
+      return `Pixels unavailable: ${reason || "image could not be read"}${hint ? ` (${hint})` : ""}`;
+    };
+    const showScopeNote = (text) => {
+      if (!scopeNote) return;
+      scopeNote.textContent = text || "";
+      scopeNote.hidden = !text;
+    };
+    const markPixelsUnavailable = (reason) => {
+      clearHqTimer();
+      cancelScopeAnimations(scopeCanvas);
+      clearScopeCanvas(scopeCanvas);
+      scopeCanvas.dataset.imvPixels = "unavailable";
+      scopeCanvas.classList?.add?.("is-pixels-unavailable");
+      showScopeNote(pixelsUnavailableText(reason));
+      dispatchScopeRendered(false, true);
+    };
+    const markPixelsAvailable = () => {
+      if (scopeCanvas.dataset.imvPixels !== "unavailable") return;
+      delete scopeCanvas.dataset.imvPixels;
+      scopeCanvas.classList?.remove?.("is-pixels-unavailable");
+      showScopeNote("");
     };
 
     const renderCurrentScope = (animate = false) => {
@@ -934,9 +1075,10 @@
         : (isFullscreenScope ? "fullscreen" : "hq");
       const nextSample = getSample(targetQuality);
       if (nextSample.error) {
-        if (scopeNote) scopeNote.textContent = nextSample.error;
+        markPixelsUnavailable(nextSample.reason);
         return;
       }
+      markPixelsAvailable();
       renderScope(activeScope, nextSample, scopeCanvas, scopeNote, animate);
       dispatchScopeRendered(animate);
 
@@ -950,11 +1092,15 @@
           return;
         }
         const hqSample = getSample("hq");
-        if (hqSample.error) return;
+        if (hqSample.error) {
+          markPixelsUnavailable(hqSample.reason);
+          return;
+        }
         // Refinement changes trace density too; blend it rather than snapping
         // to the HQ bitmap after the navigation transition has completed.
         const animateRefinement = activeScope !== "histogram";
-        renderScope(activeScope, hqSample, scopeCanvas, scopeNote, animateRefinement);
+        // The histogram always bins the fast sample: redrawing it would be identical.
+        if (hqSample !== nextSample) renderScope(activeScope, hqSample, scopeCanvas, scopeNote, animateRefinement);
         dispatchScopeRendered(animateRefinement);
       };
       hqTimerId = setTimeout(refine, HQ_RERENDER_DELAY_MS);
@@ -1019,14 +1165,13 @@
         previewImage.addEventListener("load", initialRender, { once: true });
       }
     }
-    previewImage.addEventListener(
-      "error",
-      () => {
-        clearHqTimer();
-        if (scopeNote) scopeNote.textContent = "Scopes unavailable.";
-      },
-      { once: true }
-    );
+    previewImage.addEventListener("error", () => {
+      histSample = null;
+      traceSample = null;
+      traceQuality = "none";
+      sampleQuality = "none";
+      markPixelsUnavailable("image failed to load");
+    });
     return (animate = false) => renderCurrentScope(animate);
   }
 
@@ -1119,31 +1264,49 @@
     );
     settingsPanel.appendChild(traceSetting.row);
 
+    // The outside-click listener exists only while the panel is open, and is
+    // attached to the overlay root (which dies with the overlay), so detached
+    // cards (keyboard/wheel navigation never clicks) are not kept alive.
+    let outsideClick = null;
+    const stopOutsideClick = () => {
+      if (!outsideClick) return;
+      outsideClick.abort();
+      openSettingsControllers.delete(outsideClick);
+      outsideClick = null;
+    };
     const closeSettings = () => {
+      stopOutsideClick();
       settingsPanel.classList.remove("is-open", "is-sliding");
       settingsBtn.classList.remove("is-active");
       settingsBtn.setAttribute("aria-expanded", "false");
+    };
+    const onOutsidePointerDown = (event) => {
+      const target = event.target;
+      if (scopeCard.isConnected && (settingsPanel.contains(target) || settingsBtn.contains(target))) return;
+      closeSettings();
+    };
+    const startOutsideClick = () => {
+      stopOutsideClick();
+      if (typeof AbortController !== "function") return;
+      const host = scopeCard.closest?.("#imv-overlay-root") || scopeCard.ownerDocument || doc;
+      if (!host?.addEventListener) return;
+      outsideClick = new AbortController();
+      openSettingsControllers.add(outsideClick);
+      host.addEventListener("pointerdown", onOutsidePointerDown, { capture: true, signal: outsideClick.signal });
     };
 
     settingsBtn.addEventListener("click", (event) => {
       event.stopPropagation();
       const isOpen = !settingsPanel.classList.contains("is-open");
-      settingsPanel.classList.toggle("is-open", isOpen);
-      settingsBtn.classList.toggle("is-active", isOpen);
-      settingsBtn.setAttribute("aria-expanded", String(isOpen));
-    });
-
-    const onDocPointerDown = (event) => {
-      if (!scopeCard.isConnected) {
-        document.removeEventListener("pointerdown", onDocPointerDown, true);
+      if (!isOpen) {
+        closeSettings();
         return;
       }
-      if (!settingsPanel.classList.contains("is-open")) return;
-      const target = event.target;
-      if (settingsPanel.contains(target) || settingsBtn.contains(target)) return;
-      closeSettings();
-    };
-    document.addEventListener("pointerdown", onDocPointerDown, true);
+      settingsPanel.classList.add("is-open");
+      settingsBtn.classList.add("is-active");
+      settingsBtn.setAttribute("aria-expanded", "true");
+      startOutsideClick();
+    });
 
     const attachSliderDragOpacity = (inputEl) => {
       if (!inputEl) return;
@@ -1159,15 +1322,21 @@
     attachSliderDragOpacity(guideSetting.input);
     attachSliderDragOpacity(traceSetting.input);
 
+    const scopeNote = doc.createElement("div");
+    scopeNote.className = "imv-scope-note";
+    scopeNote.setAttribute("role", "status");
+    scopeNote.hidden = true;
+
     scopeCard.appendChild(controls);
     scopeCard.appendChild(settingsPanel);
     scopeCard.appendChild(scopeCanvas);
+    scopeCard.appendChild(scopeNote);
 
     const rerenderScope = attachScopeSwitcher(
       previewImage,
       controls,
       scopeCanvas,
-      null,
+      scopeNote,
       guideSetting.input,
       guideSetting.valueEl,
       traceSetting.input,
@@ -1188,12 +1357,28 @@
     return scopeCard;
   }
 
+  // Releases everything the scopes keep between renders. Called when the
+  // overlay closes; all state is rebuilt lazily on the next render.
+  function dispose() {
+    for (const controller of openSettingsControllers) controller.abort();
+    openSettingsControllers.clear();
+    scopeFrameCache.clear();
+    scopeFrameCacheBytes = 0;
+    lastHistogramNorm = null;
+    lastWaveformFrame = null;
+    lastVectorscopeFrame = null;
+    try { global.ImageMetaScopeGpu?.dispose?.(); } catch { /* GPU teardown is best effort. */ }
+  }
+
   function setScopeType(type) {
     if (type === "histogram" || type === "waveform" || type === "vectorscope") selectedScopeType = type;
   }
 
   global.ImageMetaScopes = {
     createScopeCard,
+    dispose,
+    // True while a histogram morph or waveform/vectorscope blend is running on the canvas.
+    isAnimating: (canvasEl) => histogramAnimFrames.has(canvasEl) || scopeBlendAnimFrames.has(canvasEl),
     getScopeType: () => selectedScopeType,
     setScopeType
   };

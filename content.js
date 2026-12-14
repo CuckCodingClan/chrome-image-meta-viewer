@@ -1200,6 +1200,7 @@ function closeFullscreenImage() {
   if (mirrorRafId) {
     cancelAnimationFrame(mirrorRafId);
   }
+  fullscreenImageOverlayEl.__resizeController?.abort();
   fullscreenImageOverlayEl.remove();
   fullscreenImageOverlayEl = null;
   if (sourceScopeCanvas && sourceScopeCanvas.isConnected) {
@@ -1240,20 +1241,39 @@ function refreshFullscreenScopeFromCanvas(scopeCanvas) {
   }
 }
 
-function startFullscreenScopeMirror() {
-  if (!fullscreenImageOverlayEl || fullscreenImageOverlayEl.dataset.fullscreenKey !== "scope") return;
+// The fullscreen scope mirrors the source canvas only when it changes: once per
+// imv-scope-rendered, then every frame only while a scope transition runs
+// (histogram morph or waveform/vectorscope blend). An idle view does no work.
+const FULLSCREEN_MIRROR_MAX_MS = 2000;
+function kickFullscreenScopeMirror(scopeCanvas) {
+  const fs = fullscreenImageOverlayEl;
+  if (!fs || fs.dataset.fullscreenKey !== "scope") return;
+  if (scopeCanvas && fs.__sourceScopeCanvas && fs.__sourceScopeCanvas !== scopeCanvas) return;
+  refreshFullscreenScopeFromCanvas(fs.__sourceScopeCanvas);
+  if (fs.__mirrorRafId) return; // A running loop already follows the transition.
+  const startedAt = performance.now();
+  const isAnimating = (source) => (typeof scopes?.isAnimating === "function"
+    ? scopes.isAnimating(source)
+    : performance.now() - startedAt < 450);
   const tick = () => {
-    if (!fullscreenImageOverlayEl || fullscreenImageOverlayEl.dataset.fullscreenKey !== "scope") return;
-    const source = fullscreenImageOverlayEl.__sourceScopeCanvas;
-    if (source && source.isConnected) {
-      refreshFullscreenScopeFromCanvas(source);
+    fs.__mirrorRafId = 0;
+    if (fullscreenImageOverlayEl !== fs) return;
+    const source = fs.__sourceScopeCanvas;
+    if (!source || !source.isConnected) return;
+    // Scope animation frames were requested before this one, so this copies
+    // the frame they just drew, including the final one.
+    refreshFullscreenScopeFromCanvas(source);
+    if (isAnimating(source) && performance.now() - startedAt < FULLSCREEN_MIRROR_MAX_MS) {
+      fs.__mirrorRafId = requestAnimationFrame(tick);
     }
-    fullscreenImageOverlayEl.__mirrorRafId = requestAnimationFrame(tick);
   };
-  if (fullscreenImageOverlayEl.__mirrorRafId) {
-    cancelAnimationFrame(fullscreenImageOverlayEl.__mirrorRafId);
-  }
-  fullscreenImageOverlayEl.__mirrorRafId = requestAnimationFrame(tick);
+  fs.__mirrorRafId = requestAnimationFrame(tick);
+}
+
+function onFullscreenScopeResize() {
+  const fs = fullscreenImageOverlayEl;
+  if (!fs || fs.dataset.fullscreenKey !== "scope") return;
+  refreshFullscreenScopeFromCanvas(fs.__sourceScopeCanvas);
 }
 
 function applyFullscreenScopeMode(scopeCanvas, animate = false, forceRerender = true) {
@@ -1290,11 +1310,7 @@ function syncFullscreenOverlay(imgSrc, imgAlt, scopeCanvas) {
   if (!fullscreenImageOverlayEl) return;
   const key = fullscreenImageOverlayEl.dataset.fullscreenKey || "image";
   if (key === "image") {
-    const fullImg = fullscreenImageOverlayEl.querySelector(".imv-fullscreen-image");
-    if (!fullImg) return;
-    fullImg.src = imgSrc;
-    fullImg.alt = imgAlt || "Image preview";
-    fullscreenImageOverlayEl.dataset.srcAbs = safeAbsoluteUrl(imgSrc);
+    refreshFullscreenImageFromCanvas(detailsEl?.querySelector?.(".imv-preview-canvas"), imgAlt);
     return;
   }
   if (key === "scope") {
@@ -1303,30 +1319,49 @@ function syncFullscreenOverlay(imgSrc, imgAlt, scopeCanvas) {
   }
 }
 
-function toggleFullscreenImage(srcUrl, altText = "Image preview") {
-  const nextSrc = safeAbsoluteUrl(srcUrl);
-  if (!nextSrc) return;
+// Copies the rendered preview canvas into the fullscreen view. A canvas copy is a
+// cheap GPU blit and also works for tainted (cross-origin) canvases, where
+// toDataURL would throw; a synchronous PNG encode of a 2400 px canvas is avoided.
+function copyCanvasInto(source, target) {
+  if (!source || !target) return false;
+  const w = Math.max(1, source.width || 1);
+  const h = Math.max(1, source.height || 1);
+  if (target.width !== w) target.width = w;
+  if (target.height !== h) target.height = h;
+  const ctx = target.getContext("2d");
+  if (!ctx) return false;
+  ctx.clearRect(0, 0, w, h);
+  try { ctx.drawImage(source, 0, 0); } catch { return false; }
+  return true;
+}
 
-  if (
-    fullscreenImageOverlayEl &&
-    fullscreenImageOverlayEl.dataset.srcAbs === nextSrc
-  ) {
+function refreshFullscreenImageFromCanvas(previewCanvas, altText) {
+  if (!fullscreenImageOverlayEl || fullscreenImageOverlayEl.dataset.fullscreenKey !== "image") return;
+  if (!previewCanvas) return;
+  const target = fullscreenImageOverlayEl.querySelector(".imv-fullscreen-image");
+  if (!target) return;
+  copyCanvasInto(previewCanvas, target);
+  if (altText) target.setAttribute("aria-label", altText);
+}
+
+function toggleFullscreenImage(previewCanvas, altText = "Image preview") {
+  if (fullscreenImageOverlayEl && fullscreenImageOverlayEl.dataset.fullscreenKey === "image") {
     closeFullscreenImage();
     return;
   }
 
   closeFullscreenImage();
-  if (!overlayRoot) return;
+  if (!overlayRoot || !previewCanvas) return;
 
   const fs = document.createElement("div");
   fs.className = "imv-fullscreen-image-overlay";
   fs.dataset.fullscreenKey = "image";
-  fs.dataset.srcAbs = nextSrc;
 
-  const img = document.createElement("img");
+  const img = document.createElement("canvas");
   img.className = "imv-fullscreen-image";
-  img.src = srcUrl;
-  img.alt = altText || "Image preview";
+  img.setAttribute("role", "img");
+  img.setAttribute("aria-label", altText || "Image preview");
+  copyCanvasInto(previewCanvas, img);
   fs.appendChild(img);
 
   fs.addEventListener("click", closeFullscreenImage);
@@ -1415,7 +1450,11 @@ function toggleFullscreenScope(scopeCanvas) {
   overlayRoot.appendChild(fs);
   fullscreenImageOverlayEl = fs;
   updateFullscreenScopeControls();
-  startFullscreenScopeMirror();
+  if (typeof AbortController === "function") {
+    fs.__resizeController = new AbortController();
+    window.addEventListener("resize", onFullscreenScopeResize, { signal: fs.__resizeController.signal });
+  }
+  kickFullscreenScopeMirror(scopeCanvas);
 }
 
 function syncPreviewHeightToSide(previewImage, sideColumn) {
@@ -1642,6 +1681,34 @@ function carryCanvasFrame(previous, next) {
   } catch { /* A tainted/unavailable previous canvas must not block navigation. */ }
 }
 
+// Why the inline (same-origin) copy is missing, so a pixel failure can say more
+// than "cross-origin". Mirrors the service worker's inline rules (image/*, <=12 MiB).
+const PIXELS_INLINE_LIMIT_BYTES = 12 * 1024 * 1024;
+function describeMissingPixelCopy(img, meta) {
+  if (meta?.imageDataUrl) return "";
+  const info = meta?.fetchInfo || {};
+  const src = String(img?.src || "");
+  if (info.error) return src.startsWith("blob:") ? "blob: URL not readable by the extension" : "fetch failed";
+  if (info.ok === false) return info.status ? `HTTP ${info.status}` : "fetch failed";
+  const type = String(info.contentType || "").toLowerCase();
+  if (type && !type.startsWith("image/")) return `served as ${type.split(";")[0].trim()}`;
+  const length = Number(info.contentLength || 0);
+  if (length > PIXELS_INLINE_LIMIT_BYTES) return "larger than 12 MiB";
+  return "";
+}
+
+function setDetailNote(noteEl, text) {
+  if (!noteEl) return;
+  noteEl.textContent = text || "";
+  noteEl.hidden = !text;
+}
+
+function clearStaleCanvas(canvas) {
+  try {
+    canvas.getContext("2d", { willReadFrequently: false })?.clearRect(0, 0, canvas.width, canvas.height);
+  } catch { /* An unavailable context leaves nothing to clear. */ }
+}
+
 function renderMetadata(img, meta) {
   const previousScopeCanvas = detailsEl.querySelector(".imv-scope-canvas");
   const previousPreviewCanvas = detailsEl.querySelector(".imv-preview-canvas");
@@ -1663,6 +1730,7 @@ function renderMetadata(img, meta) {
   preview.className = "imv-preview-source";
   preview.dataset.imvSourceKey = img.src;
   preview.dataset.imvNoCache = /(?:^|,)\s*(?:no-store|no-cache)\b/i.test(String(meta.headers?.["cache-control"] || "")) ? "1" : "0";
+  preview.dataset.imvPixelsHint = describeMissingPixelCopy(img, meta);
   preview.src = previewSrc;
   preview.alt = img.alt || "Image preview";
 
@@ -1675,20 +1743,48 @@ function renderMetadata(img, meta) {
   previewCanvas.className = "imv-preview-canvas";
   carryCanvasFrame(previousPreviewCanvas, previewCanvas);
   previewCanvas.title = "Click to open full screen";
+  const previewNote = document.createElement("div");
+  previewNote.className = "imv-preview-note";
+  previewNote.setAttribute("role", "status");
+  previewNote.hidden = true;
+  let previewFailed = false;
   const applyPreviewMode = () => {
+    if (previewFailed) return;
     const ok = previewModes?.renderToCanvas?.(preview, previewCanvas);
     const mode = previewModes?.getMode?.() || "normal";
     previewMedia.classList.toggle("is-alpha-mode", previewModes?.isAlphaMode?.() || false);
-    if (!ok) return;
+    const renderError = previewModes?.getLastRenderError?.() || "";
+    previewCanvas.classList.remove("is-stale");
+    if (!ok) {
+      if (renderError) {
+        const hint = preview.dataset.imvPixelsHint;
+        setDetailNote(previewNote, `${previewModes?.getModeLabel?.() || "Preview mode"} unavailable: ${renderError}${hint ? ` (${hint})` : ""}. Showing the normal image.`);
+        previewCanvas.dataset.previewMode = "normal";
+        refreshFullscreenImageFromCanvas(previewCanvas, preview.alt);
+      }
+      return;
+    }
+    setDetailNote(previewNote, "");
     previewCanvas.dataset.previewMode = mode;
+    refreshFullscreenImageFromCanvas(previewCanvas, `${preview.alt} (${previewModes?.getModeLabel?.() || "Normal"})`);
   };
   preview.addEventListener("load", applyPreviewMode);
+  preview.addEventListener("error", () => {
+    // Drop the carried frame of the previous image; it must not pose as this one.
+    previewFailed = true;
+    clearStaleCanvas(previewCanvas);
+    previewCanvas.classList.add("is-stale");
+    delete previewCanvas.dataset.previewMode;
+    const hint = preview.dataset.imvPixelsHint;
+    setDetailNote(previewNote, `Preview unavailable: image failed to load${hint ? ` (${hint})` : ""}`);
+    refreshFullscreenImageFromCanvas(previewCanvas, preview.alt);
+  });
   const previewModeControls = previewModes?.createControls?.(document, chrome.runtime, () => applyPreviewMode()) || document.createElement("div");
   previewCanvas.addEventListener("click", () => {
-    const dataUrl = previewCanvas.toDataURL("image/png");
-    toggleFullscreenImage(dataUrl, `${preview.alt} (${previewModes?.getModeLabel?.() || "Normal"})`);
+    toggleFullscreenImage(previewCanvas, `${preview.alt} (${previewModes?.getModeLabel?.() || "Normal"})`);
   });
   previewMedia.appendChild(previewCanvas);
+  previewMedia.appendChild(previewNote);
   previewMedia.appendChild(previewModeControls);
   previewMedia.appendChild(preview);
   previewContent.appendChild(previewMedia);
@@ -1812,20 +1908,9 @@ function renderMetadata(img, meta) {
     scopeCanvas.title = "Click to open full screen";
     scopeCanvas.style.cursor = "zoom-in";
     scopeCanvas.addEventListener("click", () => toggleFullscreenScope(scopeCanvas));
-    scopeCanvas.addEventListener("imv-scope-rendered", (event) => {
-      syncFullscreenOverlay(preview.src, preview.alt, scopeCanvas);
-      const isAnimated = Boolean(event?.detail?.animate);
-      if (isAnimated) {
-        requestAnimationFrame(() => {
-          requestAnimationFrame(() => {
-            syncFullscreenOverlay(preview.src, preview.alt, scopeCanvas);
-          });
-        });
-        setTimeout(() => {
-          if (!scopeCanvas.isConnected) return;
-          syncFullscreenOverlay(preview.src, preview.alt, scopeCanvas);
-        }, 430);
-      }
+    scopeCanvas.addEventListener("imv-scope-rendered", () => {
+      updateFullscreenScopeControls();
+      kickFullscreenScopeMirror(scopeCanvas);
     });
   }
   syncFullscreenOverlay(preview.src, preview.alt, scopeCanvas);
@@ -2378,6 +2463,7 @@ function closeOverlay() {
   const finalizeClose = () => {
     if (rootToRemove.parentNode) rootToRemove.remove();
     if (overlayRoot === rootToRemove) {
+      scopes?.dispose?.(); // Release scope frame cache, last frames and WebGL state (R5/P4).
       overlayRoot = null;
       listEl = null;
       listItemsEl = null;
