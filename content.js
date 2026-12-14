@@ -1200,6 +1200,7 @@ function closeFullscreenImage() {
   if (mirrorRafId) {
     cancelAnimationFrame(mirrorRafId);
   }
+  fullscreenImageOverlayEl.__resizeController?.abort();
   fullscreenImageOverlayEl.remove();
   fullscreenImageOverlayEl = null;
   if (sourceScopeCanvas && sourceScopeCanvas.isConnected) {
@@ -1240,20 +1241,39 @@ function refreshFullscreenScopeFromCanvas(scopeCanvas) {
   }
 }
 
-function startFullscreenScopeMirror() {
-  if (!fullscreenImageOverlayEl || fullscreenImageOverlayEl.dataset.fullscreenKey !== "scope") return;
+// The fullscreen scope mirrors the source canvas only when it changes: once per
+// imv-scope-rendered, then every frame only while a scope transition runs
+// (histogram morph or waveform/vectorscope blend). An idle view does no work.
+const FULLSCREEN_MIRROR_MAX_MS = 2000;
+function kickFullscreenScopeMirror(scopeCanvas) {
+  const fs = fullscreenImageOverlayEl;
+  if (!fs || fs.dataset.fullscreenKey !== "scope") return;
+  if (scopeCanvas && fs.__sourceScopeCanvas && fs.__sourceScopeCanvas !== scopeCanvas) return;
+  refreshFullscreenScopeFromCanvas(fs.__sourceScopeCanvas);
+  if (fs.__mirrorRafId) return; // A running loop already follows the transition.
+  const startedAt = performance.now();
+  const isAnimating = (source) => (typeof scopes?.isAnimating === "function"
+    ? scopes.isAnimating(source)
+    : performance.now() - startedAt < 450);
   const tick = () => {
-    if (!fullscreenImageOverlayEl || fullscreenImageOverlayEl.dataset.fullscreenKey !== "scope") return;
-    const source = fullscreenImageOverlayEl.__sourceScopeCanvas;
-    if (source && source.isConnected) {
-      refreshFullscreenScopeFromCanvas(source);
+    fs.__mirrorRafId = 0;
+    if (fullscreenImageOverlayEl !== fs) return;
+    const source = fs.__sourceScopeCanvas;
+    if (!source || !source.isConnected) return;
+    // Scope animation frames were requested before this one, so this copies
+    // the frame they just drew, including the final one.
+    refreshFullscreenScopeFromCanvas(source);
+    if (isAnimating(source) && performance.now() - startedAt < FULLSCREEN_MIRROR_MAX_MS) {
+      fs.__mirrorRafId = requestAnimationFrame(tick);
     }
-    fullscreenImageOverlayEl.__mirrorRafId = requestAnimationFrame(tick);
   };
-  if (fullscreenImageOverlayEl.__mirrorRafId) {
-    cancelAnimationFrame(fullscreenImageOverlayEl.__mirrorRafId);
-  }
-  fullscreenImageOverlayEl.__mirrorRafId = requestAnimationFrame(tick);
+  fs.__mirrorRafId = requestAnimationFrame(tick);
+}
+
+function onFullscreenScopeResize() {
+  const fs = fullscreenImageOverlayEl;
+  if (!fs || fs.dataset.fullscreenKey !== "scope") return;
+  refreshFullscreenScopeFromCanvas(fs.__sourceScopeCanvas);
 }
 
 function applyFullscreenScopeMode(scopeCanvas, animate = false, forceRerender = true) {
@@ -1430,7 +1450,11 @@ function toggleFullscreenScope(scopeCanvas) {
   overlayRoot.appendChild(fs);
   fullscreenImageOverlayEl = fs;
   updateFullscreenScopeControls();
-  startFullscreenScopeMirror();
+  if (typeof AbortController === "function") {
+    fs.__resizeController = new AbortController();
+    window.addEventListener("resize", onFullscreenScopeResize, { signal: fs.__resizeController.signal });
+  }
+  kickFullscreenScopeMirror(scopeCanvas);
 }
 
 function syncPreviewHeightToSide(previewImage, sideColumn) {
@@ -1884,20 +1908,9 @@ function renderMetadata(img, meta) {
     scopeCanvas.title = "Click to open full screen";
     scopeCanvas.style.cursor = "zoom-in";
     scopeCanvas.addEventListener("click", () => toggleFullscreenScope(scopeCanvas));
-    scopeCanvas.addEventListener("imv-scope-rendered", (event) => {
-      syncFullscreenOverlay(preview.src, preview.alt, scopeCanvas);
-      const isAnimated = Boolean(event?.detail?.animate);
-      if (isAnimated) {
-        requestAnimationFrame(() => {
-          requestAnimationFrame(() => {
-            syncFullscreenOverlay(preview.src, preview.alt, scopeCanvas);
-          });
-        });
-        setTimeout(() => {
-          if (!scopeCanvas.isConnected) return;
-          syncFullscreenOverlay(preview.src, preview.alt, scopeCanvas);
-        }, 430);
-      }
+    scopeCanvas.addEventListener("imv-scope-rendered", () => {
+      updateFullscreenScopeControls();
+      kickFullscreenScopeMirror(scopeCanvas);
     });
   }
   syncFullscreenOverlay(preview.src, preview.alt, scopeCanvas);

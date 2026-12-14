@@ -1297,6 +1297,8 @@
   global.ImageMetaScopes = {
     createScopeCard,
     dispose,
+    // True while a histogram morph or waveform/vectorscope blend is running on the canvas.
+    isAnimating: (canvasEl) => histogramAnimFrames.has(canvasEl) || scopeBlendAnimFrames.has(canvasEl),
     getScopeType: () => selectedScopeType,
     setScopeType
   };

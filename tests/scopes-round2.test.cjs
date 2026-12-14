@@ -133,7 +133,7 @@ function fakeElement(tag) {
     },
     toDataURL() { throw new Error('toDataURL must not be called (sync PNG encode / tainted canvas)'); },
     draws: [],
-    getContext() { const self = this; return { clearRect() {}, drawImage(src) { self.draws.push(src); } }; }
+    getContext() { const self = this; return { clearRect() {}, setTransform() {}, drawImage(src) { self.draws.push(src); } }; }
   };
   return el;
 }
@@ -398,4 +398,47 @@ test('closing the overlay disposes scope and GPU state (R5/P4 hook)', async () =
   await new Promise(resolve => setTimeout(resolve, 360));
   assert.equal(disposed, 1);
   assert.equal(run('overlayRoot'), null);
+});
+
+// P12 --------------------------------------------------------------------
+test('fullscreen scope redraws on scope-rendered and during transitions only, not every idle frame (P12)', () => {
+  const raf = new Map(); let id = 0, now = 0, animating = false;
+  const resize = listenerTarget('window');
+  const { run } = setupContent({
+    performance: { now: () => now },
+    requestAnimationFrame: fn => { raf.set(++id, fn); return id; }, cancelAnimationFrame: k => raf.delete(k),
+    AbortController,
+    ImageMetaScopes: { isAnimating: () => animating, dispose() {} },
+    window: Object.assign(resize, { location: { href: 'https://example.test/' }, innerWidth: 1000, innerHeight: 800 })
+  });
+  const frame = () => { now += 16; const pending = [...raf.values()]; raf.clear(); pending.forEach(fn => fn(now)); };
+  run(`overlayRoot = document.createElement('div');
+       var card = document.createElement('div'); card.className = 'imv-scope-card';
+       var src = document.createElement('canvas'); src.width = 600; src.height = 300; src.clientWidth = 300; src.clientHeight = 150;
+       src.closest = () => card; card.appendChild(src);
+       toggleFullscreenScope(src);
+       var view = fullscreenImageOverlayEl.querySelector('.imv-fullscreen-scope'); view.draws.length = 0;`);
+  const copies = () => run('view.draws.length');
+  frame(); // the initial kick's single frame
+  const base = copies();
+  for (let i = 0; i < 300; i += 1) frame();
+  assert.equal(copies(), base, 'idle fullscreen view must not copy the canvas every frame');
+  assert.equal(raf.size, 0, 'no animation frame loop while idle');
+
+  animating = true;
+  run(`kickFullscreenScopeMirror(src)`);
+  assert.equal(copies(), base + 1, 'scope-rendered copies immediately');
+  for (let i = 0; i < 24; i += 1) frame();
+  assert.equal(copies(), base + 1 + 24, 'every frame of a running transition is mirrored');
+  animating = false;
+  frame(); // final transition frame is still copied, then the loop stops
+  assert.equal(copies(), base + 26);
+  for (let i = 0; i < 100; i += 1) frame();
+  assert.equal(copies(), base + 26);
+  assert.equal(raf.size, 0);
+
+  resize.dispatch('resize', {});
+  assert.equal(copies(), base + 27, 'window resize refits once');
+  run('closeFullscreenImage()');
+  assert.equal(resize.live.size, 0, 'resize listener removed on close');
 });
