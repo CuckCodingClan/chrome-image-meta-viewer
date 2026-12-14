@@ -1539,6 +1539,7 @@ function applyListSortAndFilter(items) {
   const selectedAvailableCount = Array.from(availableFilterTypes).filter((t) => listTypeFilters.has(t)).length;
   const filterActive = availableFilterTypes.size > 0 && selectedAvailableCount < availableFilterTypes.size;
   const query = listSearchQuery.trim().toLowerCase();
+  const searchTerms = query ? globalThis.ImageMetaSearchQuery.parse(query) : [];
   const filtered = items.filter((item) => {
     if (filterActive) {
       const t = item.normalizedType;
@@ -1546,34 +1547,7 @@ function applyListSortAndFilter(items) {
     }
 
     if (!query) return true;
-
-    const fileNameText = String(item.fileName || "").toLowerCase();
-    const srcText = String(item.img?.src || "").toLowerCase();
-
-    if (listSearchMode === "path") {
-      return `${fileNameText} ${srcText}`.includes(query);
-    }
-
-    if (listSearchMode === "metadata") {
-      const listMeta = item.listMeta || EMPTY_LIST_META;
-      const dimensions =
-        Number(listMeta.width) > 0 && Number(listMeta.height) > 0
-          ? `${listMeta.width}x${listMeta.height}`
-          : "";
-      const metadataText = [
-        listMeta.fileType,
-        listMeta.date,
-        listMeta.copyright,
-        dimensions,
-        listMeta.searchableFields
-      ]
-        .filter(Boolean)
-        .join(" ")
-        .toLowerCase();
-      return `${fileNameText} ${metadataText}`.includes(query);
-    }
-
-    return fileNameText.includes(query);
+    return globalThis.ImageMetaSearchQuery.match(searchTerms, item, listSearchMode);
   });
   filtered.sort(compareListItems);
   return filtered;
@@ -2349,6 +2323,7 @@ function openOverlay(initialSelectedSrc) {
   searchInputEl.autocomplete = "off";
   searchInputEl.value = listSearchQuery;
   searchInputEl.setAttribute("aria-label", "Search image list");
+  searchInputEl.title = globalThis.ImageMetaSearchQuery.FIELD_HELP;
   searchInputEl.addEventListener("input", () => {
     listSearchQuery = String(searchInputEl.value || "").trim().toLowerCase();
     renderList(lastScannedImages, selectedImageSrc);
@@ -2378,7 +2353,7 @@ function openOverlay(initialSelectedSrc) {
       return;
     }
     if (listSearchMode === "metadata") {
-      searchInputEl.placeholder = "Search metadata + filename...";
+      searchInputEl.placeholder = "Search, e.g. camera:canon iso>800 w>2000";
       return;
     }
     searchInputEl.placeholder = "Search filename...";

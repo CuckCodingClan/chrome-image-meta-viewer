@@ -68,6 +68,7 @@ Chrome extension (MV3) that overlays image metadata (EXIF, source, dimensions) o
 - Supports sorting by file name, file size, long edge, aspect ratio, average brightness, average saturation, average hue, date, and copyright.
 - Supports filtering the image list by JPEG, PNG, SVG, WEBP, GIF, AVIF, HEIF, JXL, BMP, TIFF, and ICO.
 - Supports searching by metadata, filename, or full image URL.
+- Fielded list search: space-separated terms are ANDed, with `"quoted phrases"`, `-negation`, `field:value` substring matches, numeric comparisons (`iso>800`, `f<=2.8`, `shutter<1/250`, `size>2mb`) and ranges (`focal:24..70`, `date:2023..2024-05`). Fields: camera, make, model, lens, iso, f, shutter/exposure, focal, date, w/width, h/height, mp, size, type/format, copyright, artist, software, title, keywords, host, url, name. Format aliases (`jpg`, `tif`, `heic`) also work as bare terms.
 - Loads image metadata on demand from the background service worker.
 - Displays core file information such as format, dimensions, file size, HTTP content type, last-modified date, and selected response headers when available.
 - Extracts EXIF metadata, including common capture fields like date, camera make/model, lens, aperture, shutter speed, focal length, ISO, white balance, copyright, artist, software, orientation, and GPS coordinates when present.
@@ -92,7 +93,6 @@ Possible future items to track here:
 4. Better handling for inaccessible cross-origin resources where browser permissions allow it.
 5. More export options, such as extra summary formats and richer scan-source data in exports.
 6. Further duplicate detection and grouping, including trickier near-duplicate variants with noisy query strings.
-7. Richer search, such as format aliases, dimension-aware matching, and fielded search for camera/lens/ISO-style queries.
 8. Further metadata views, such as deeper scope statistics and additional analysis summaries beyond the current tone/channel and structure readouts.
 9. Better list workflows, such as multi-select, favorites, bulk actions, and quick-copy actions beyond the current grouped-variant controls.
 10. Additional parser depth for supported formats, including richer TIFF details and cursor-specific handling.
