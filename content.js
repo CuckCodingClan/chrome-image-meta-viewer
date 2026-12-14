@@ -1914,13 +1914,15 @@ function renderMetadata(img, meta) {
   if (createdScopeCard) {
     scopeColumn.appendChild(createdScopeCard);
   }
+  const detailDate = shared.toListMetadata(meta);
   const imageSection = createKeyValueSection("Image", {
     fileName: getFileName(img.src),
     alt: img.alt || "",
     host: getSourceHost(img.src),
     sourceUrl: img.src,
     dimensions: `${resolvedWidth} x ${resolvedHeight}`,
-    aspectRatio: formatAspectRatio(resolvedWidth, resolvedHeight)
+    aspectRatio: formatAspectRatio(resolvedWidth, resolvedHeight),
+    [detailDate.dateSource === "http" ? "File modified (server)" : "Captured"]: detailDate.date
   });
   imageSection.classList.add("imv-image-section");
   const hostValueEl = imageSection.querySelector('.imv-kv-row[data-key="host"] .imv-kv-value');
@@ -2017,6 +2019,9 @@ function renderMetadata(img, meta) {
 
   const rawIptcCard = createRawMetadataSection("Raw IPTC", imageInfo.iptcFields);
   if (rawIptcCard) stack.appendChild(rawIptcCard);
+
+  const rawFetchCard = createRawMetadataSection("Raw Fetch Info", meta.fetchInfo);
+  if (rawFetchCard) stack.appendChild(rawFetchCard);
 
   scopeColumn.appendChild(stack);
   previewContent.appendChild(scopeColumn);
@@ -2237,7 +2242,9 @@ function createImageRow(img, isSelected, preloadedListMeta = null, variantCount 
         : "Unknown";
     const fileSizeText = formatFileSize(listMeta.fileSize);
     size.textContent = resolution;
-    dateEl.textContent = listMeta.date || "";
+    const httpDate = listMeta.dateSource === "http";
+    dateEl.textContent = listMeta.date ? (httpDate ? `Modified ${listMeta.date}` : listMeta.date) : "";
+    dateEl.title = httpDate ? "File modified (server Last-Modified header), not the capture date" : "";
     dateEl.style.display = listMeta.date ? "" : "none";
     fileSizeEl.textContent = fileSizeText ? `Size: ${fileSizeText}` : "Size: -";
     if (listMeta.copyright) {
