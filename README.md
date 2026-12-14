@@ -212,3 +212,21 @@ Waveform/vectorscope release verification: **48 regression tests passed**, all 1
   is capped at 16 MiB per file; real Photoshop XMP (several MiB) still parses completely.
 - Parsers: truncated GIF/BMP no longer throw; any parser throw becomes `imageInfo._error` instead of a
   failed metadata response or a missing ZIP entry. AVIF/HEIF `ftyp` size is clamped to 4 KiB.
+- List rows read only image headers: `GET_IMAGE_METADATA` with `listOnly: true` asks for
+  `Range: bytes=0-65535` (206: size from `Content-Range`; 200: the stream is cancelled once
+  the header is complete: JPEG up to SOS, PNG up to IDAT, GIF header, AVIF/HEIF up to the
+  `mdat` after `meta`). WebP with EXIF/XMP, TIFF and unknown formats are read in full.
+  Prefix results are cached apart from full results. The details view still reads the
+  whole file, so every field stays visible there (`modules/prefix-rules.js`).
+- Base64 for the preview and the ZIP download uses native `toBase64` or 48 KiB `btoa`
+  chunks (12 MiB: about 500 ms down to about 100 ms in Node, identical output).
+- ZIP export: one export at a time ("Export already running"), four fetches at a time
+  with a 30 s limit per image and a 4-minute total limit (what finished is packed, the
+  rest is listed as failed), and `IMV_EXPORT_PROGRESS {done, total}` messages to the tab.
+  Non-image bodies (HTML login walls, JSON) are skipped with a reason. Entry names come
+  from the URL with the extension of the real file type, are capped at 100 characters
+  and deduplicated; `data:` images become `image-<n>.<ext>`.
+- Page-created `blob:` URLs can't be read by the extension service worker; they are
+  reported as unsupported. The service worker can't send the page's Referer either.
+- After an extension update, the toolbar button and context menu re-inject the content
+  scripts into tabs that were open before (`scripting` permission).

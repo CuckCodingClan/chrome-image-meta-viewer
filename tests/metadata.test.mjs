@@ -7,6 +7,7 @@ import { parseImageInfo } from '../modules/image-parsers/index.js';
 import { extractExif } from '../modules/exif.js';
 import { parseAvifHeifInfo } from '../modules/image-parsers/avif-heif.js';
 import { parseWebpInfo } from '../modules/image-parsers/webp.js';
+import { loadServiceWorker } from './sw-harness.mjs';
 
 const box = (type, data = Buffer.alloc(0)) => {
   const out = Buffer.alloc(8 + data.length);
@@ -53,17 +54,10 @@ test('lossless WebP alpha hint is reported', () => {
   assert.equal(parseWebpInfo(new DataView(ab(bytes))).alpha, 'Yes');
 });
 async function worker(fetchImpl, stats = {}) {
-  const source = (await readFile(new URL('../service_worker.js', import.meta.url), 'utf8')).replace(/^import .*;\r?\n/gm, '');
-  let listener;
-  const event = { addListener() {} };
-  const ctx = vm.createContext({ TextEncoder, Uint8Array, Uint32Array, ArrayBuffer, DataView, URL, AbortController,
-    setTimeout, clearTimeout, btoa, console,
+  // Shared loader resolves the worker's imports; stats wrappers count parser calls.
+  return loadServiceWorker({ fetch: fetchImpl, globals: {
     extractExif: buf => { stats.exif = (stats.exif || 0) + 1; return extractExif(buf); },
-    parseImageInfo: (buf, type) => { stats.parse = (stats.parse || 0) + 1; return parseImageInfo(buf, type); }, fetch: fetchImpl,
-    chrome: { runtime: { onInstalled:event, onStartup:event, onMessage: { addListener(fn) {listener=fn;} } },
-      contextMenus:{onClicked:event}, action:{onClicked:event} } });
-  vm.runInContext(source, ctx);
-  return {ctx, listener};
+    parseImageInfo: (buf, type) => { stats.parse = (stats.parse || 0) + 1; return parseImageInfo(buf, type); } } });
 }
 test('CSV formula escaping and ZIP UTF8 flags', async () => {
   const {ctx} = await worker();
@@ -116,7 +110,8 @@ test('ZIP export aborts aggregate unknown-length streams before ZIP/base64 alloc
   const result = await new Promise(resolve => listener({type: 'DOWNLOAD_IMAGES_ZIP', images:
     [1,2,3].map(i => ({src: `https://example.test/${i}.png`}))}, {}, resolve));
   assert.match(result.error, /16 MiB total archive limit/);
-  assert.equal(calls, 2); assert.equal(downloads, 0);
+  // Export fetches run four at a time (R15), so all three may start before the limit trips.
+  assert.ok(calls >= 2 && calls <= 3); assert.equal(downloads, 0);
   assert.equal(canceled, true); assert.equal(released, true);
 });
 
@@ -145,7 +140,9 @@ test('ZIP export includes summaries in its limit and still downloads small archi
 });
 
 test('ZIP summary bytes can push otherwise fitting image data over aggregate cap', async () => {
-  const {ctx, listener} = await worker(async () => new Response(new Uint8Array(16 * 1024 * 1024 - 200)));
+  // PNG signature: since R16 the export rejects bodies that are not images.
+  const body = new Uint8Array(16 * 1024 * 1024 - 200); body.set([137,80,78,71,13,10,26,10]);
+  const {ctx, listener} = await worker(async () => new Response(body));
   let downloads = 0;
   ctx.chrome.downloads = {download: async () => {downloads++;}};
   vm.runInContext('arrayBufferToBase64 = () => {throw new Error("base64 must not run");}', ctx);
