@@ -110,7 +110,8 @@ test('ZIP export aborts aggregate unknown-length streams before ZIP/base64 alloc
   const result = await new Promise(resolve => listener({type: 'DOWNLOAD_IMAGES_ZIP', images:
     [1,2,3].map(i => ({src: `https://example.test/${i}.png`}))}, {}, resolve));
   assert.match(result.error, /16 MiB total archive limit/);
-  assert.equal(calls, 2); assert.equal(downloads, 0);
+  // Export fetches run four at a time (R15), so all three may start before the limit trips.
+  assert.ok(calls >= 2 && calls <= 3); assert.equal(downloads, 0);
   assert.equal(canceled, true); assert.equal(released, true);
 });
 

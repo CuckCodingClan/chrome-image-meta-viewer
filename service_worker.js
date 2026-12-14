@@ -86,14 +86,20 @@ function zipEntrySize(name, dataSize) {
 // The Referer header is forbidden for fetch(); the worker can only set `referrer` to its
 // own origin, so hotlink-protected hosts still see no page Referer.
 const BLOB_UNSUPPORTED = "blob: URLs created by the page cannot be read by the extension service worker.";
-async function fetchBytes(url, exportRemaining = Infinity) {
+// Options (export only): `signal` aborts from outside (export deadline/limit), `timeoutMs`
+// bounds this one fetch, `onChunk(n)` may throw to stop a stream that breaks a shared budget.
+async function fetchBytes(url, exportRemaining = Infinity, { signal, timeoutMs = 30000, onChunk } = {}) {
   const parsed = new URL(url);
   if (parsed.protocol === "blob:") throw new Error(BLOB_UNSUPPORTED);
   if (!["https:", "http:", "data:"].includes(parsed.protocol)) {
     throw new Error("Unsupported image URL protocol.");
   }
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 30000);
+  let timedOut = false;
+  const timer = setTimeout(() => { timedOut = true; controller.abort(); }, timeoutMs);
+  const onOuterAbort = () => controller.abort();
+  if (signal?.aborted) controller.abort();
+  signal?.addEventListener?.("abort", onOuterAbort);
   const maxBytes = 64 * 1024 * 1024;
   let reader;
   try {
@@ -112,6 +118,7 @@ async function fetchBytes(url, exportRemaining = Infinity) {
       size += value.byteLength;
       if (size > exportRemaining) throw exportLimitError();
       if (size > maxBytes) throw new Error("Image exceeds the 64 MiB fetch limit.");
+      onChunk?.(value.byteLength);
       chunks.push(value);
     }
     const bytes = new Uint8Array(size);
@@ -124,9 +131,13 @@ async function fetchBytes(url, exportRemaining = Infinity) {
   } catch (error) {
     controller.abort();
     if (reader) await reader.cancel().catch(() => {});
+    if (timedOut && error?.code !== "EXPORT_MEMORY_LIMIT") {
+      throw new Error(`Timed out after ${Math.round(timeoutMs / 1000)} s.`);
+    }
     throw error;
   } finally {
     clearTimeout(timer);
+    signal?.removeEventListener?.("abort", onOuterAbort);
     reader?.releaseLock();
   }
 }
@@ -611,6 +622,182 @@ async function getMetadata(url, includeDataUrl, sender) {
   return response;
 }
 
+// ZIP export (R8, R15). One export at a time. Images are fetched four at a time with a
+// 30 s limit per image and an overall deadline: what finished by then is packed and the
+// rest is reported as failed, so the export finishes well inside the MV3 limit of five
+// minutes per event. Progress goes to the requesting tab as
+// { type: "IMV_EXPORT_PROGRESS", done, total }. A cheap extension API call every 20 s
+// resets the 30 s idle timer (any event or extension API call does, Chrome 110+), and no
+// single fetch may wait longer than 30 s for its response.
+const EXPORT_LIMITS = { concurrency: 4, itemTimeoutMs: 30000, deadlineMs: 4 * 60 * 1000, keepAliveMs: 20000 };
+const ENTRY_NAME_RESERVE = 100; // UTF-8 bytes; entry names are capped to this (R21)
+let exportRunning = false;
+
+function sendExportProgress(tabId, done, total) {
+  if (tabId == null || !chrome.tabs?.sendMessage) return;
+  try {
+    const sent = chrome.tabs.sendMessage(tabId, { type: "IMV_EXPORT_PROGRESS", done, total });
+    sent?.catch?.(() => {}); // tab closed or navigated: progress is best effort
+  } catch {
+    // ignore
+  }
+}
+
+async function runZipExport(images, tabId) {
+  const total = images.length;
+  const results = new Array(total);
+  const reserve = zipEntrySize("x".repeat(ENTRY_NAME_RESERVE), 0);
+  let committed = 22; // end-of-central-directory record + finished bodies
+  let streaming = 0;
+  let done = 0;
+  let next = 0;
+  let deadlineHit = false;
+  let fatal = null;
+  const stop = new AbortController();
+  const deadline = setTimeout(() => { deadlineHit = true; stop.abort(); }, EXPORT_LIMITS.deadlineMs);
+  const keepAlive = setInterval(() => { chrome.runtime.getPlatformInfo?.().catch?.(() => {}); }, EXPORT_LIMITS.keepAliveMs);
+  const deadlineError = () => `Export time limit (${Math.round(EXPORT_LIMITS.deadlineMs / 1000)} s) reached before this image finished.`;
+
+  const fetchOne = async (i) => {
+    const image = images[i] || {};
+    const src = image.src;
+    const item = { src, image };
+    results[i] = item;
+    if (!src) { item.error = "Missing image URL."; return; }
+    if (stop.signal.aborted) { item.error = fatal ? String(fatal) : deadlineError(); return; }
+    let mine = 0;
+    committed += reserve;
+    try {
+      const remaining = MAX_EXPORT_ZIP_BYTES - committed - streaming;
+      if (remaining < 0) throw exportLimitError();
+      const { res, buf } = await fetchBytes(src, remaining, {
+        signal: stop.signal,
+        timeoutMs: EXPORT_LIMITS.itemTimeoutMs,
+        onChunk: (n) => {
+          mine += n; streaming += n;
+          if (committed + streaming > MAX_EXPORT_ZIP_BYTES) throw exportLimitError();
+        }
+      });
+      item.fetchInfo = {
+        ok: res.ok,
+        status: res.status,
+        contentType: res.headers.get("content-type") || "",
+        contentLength: res.headers.get("content-length") || "",
+        lastModified: res.headers.get("last-modified") || ""
+      };
+      if (!res.ok) { item.error = `Fetch failed with status ${res.status}.`; return; }
+      // R16: never pack an HTML login wall or soft-404 as an image.
+      const sniff = sniffExportBody(new Uint8Array(buf), item.fetchInfo.contentType);
+      if (!sniff.ok) { item.error = sniff.reason; return; }
+      item.sniff = sniff;
+      item.buf = buf;
+      committed += buf.byteLength;
+      checkExportSize(committed);
+    } catch (e) {
+      if (e?.code === "EXPORT_MEMORY_LIMIT") {
+        fatal = fatal || e;
+        stop.abort();
+      }
+      item.error = e?.code === "EXPORT_MEMORY_LIMIT" ? String(e)
+        : (stop.signal.aborted && deadlineHit ? deadlineError() : String(e));
+    } finally {
+      streaming -= mine;
+      if (!item.buf) committed -= reserve;
+      done += 1;
+      sendExportProgress(tabId, done, total);
+    }
+  };
+
+  try {
+    sendExportProgress(tabId, 0, total);
+    const worker = async () => {
+      while (next < total) await fetchOne(next++);
+    };
+    await Promise.all(Array.from({ length: Math.min(EXPORT_LIMITS.concurrency, total) }, worker));
+  } finally {
+    clearTimeout(deadline);
+    clearInterval(keepAlive);
+  }
+  if (fatal) throw fatal;
+
+  // Assemble in the original order so names and rows are deterministic.
+  let packed = 0;
+  let failed = 0;
+  const entries = [];
+  let archiveSize = 22;
+  const metadataRows = [];
+  let metadataTextBytes = 0;
+  const usedNames = new Set(["metadata/summary.json", "metadata/summary.csv"]);
+  for (let i = 0; i < total; i += 1) {
+    const { src, image, fetchInfo, sniff, buf, error } = results[i];
+    const fileName = buf ? makeEntryName(src, i, sniff.ext, usedNames) : provisionalEntryName(src || "", i);
+    const metadataItem = {
+      index: i + 1,
+      fileName,
+      url: src || "",
+      scan: { alt: image.alt || "", width: image.width || 0, height: image.height || 0, sourceKind: image.sourceKind || "" }
+    };
+    if (fetchInfo) metadataItem.fetchInfo = fetchInfo;
+    if (buf) {
+      metadataItem.exif = await parseExifFromArrayBuffer(buf);
+      metadataItem.imageInfo = parseImageInfo(buf, fetchInfo.contentType);
+      archiveSize += zipEntrySize(fileName, buf.byteLength);
+      checkExportSize(archiveSize);
+      entries.push({ name: fileName, data: new Uint8Array(buf) });
+      packed += 1;
+    } else {
+      metadataItem.error = error || "Unknown error.";
+      failed += 1;
+    }
+    const row = buildMetadataSummaryRow(metadataItem);
+    // Bound retained summaries too, including failed/missing-URL rows.
+    // Six bytes/code unit reserves UTF-8 plus JSON/CSV escaping overhead.
+    metadataTextBytes += JSON.stringify(row).length * 6;
+    if (metadataTextBytes > 1024 * 1024) throw exportLimitError("1 MiB metadata working limit");
+    metadataRows.push(row);
+  }
+
+  if (!entries.length) {
+    return { started: 0, failed, total, error: "No images could be fetched." };
+  }
+
+  const textEncoder = new TextEncoder();
+  const summaryJson = {
+    generatedAt: new Date().toISOString(),
+    totalRequested: total,
+    exportedImages: packed,
+    failedImages: failed,
+    items: metadataRows
+  };
+  for (const [name, text] of [
+    ['metadata/summary.json', JSON.stringify(summaryJson, null, 2)],
+    ['metadata/summary.csv', buildMetadataCsv(metadataRows)]
+  ]) {
+    // UTF-8 needs at least one byte per UTF-16 code unit. Reject clearly
+    // oversized text before allocating its encoded copy, then check exact bytes.
+    checkExportSize(archiveSize + zipEntrySize(name, text.length));
+    const data = textEncoder.encode(text);
+    archiveSize += zipEntrySize(name, data.byteLength);
+    checkExportSize(archiveSize);
+    entries.push({ name, data });
+  }
+
+  const zipBytes = buildZip(entries);
+  const zipDataUrl = `data:${ZIP_MIME};base64,${arrayBufferToBase64(zipBytes)}`;
+  const stamp = new Date().toISOString().replace(/[:.]/g, "-");
+  try {
+    await chrome.downloads.download({
+      url: zipDataUrl,
+      filename: `${ZIP_PREFIX}-${stamp}.zip`,
+      conflictAction: "uniquify",
+      saveAs: true
+    });
+    return { started: packed, failed, total, zipped: true, metadataIncluded: true, timedOut: deadlineHit };
+  } catch (e) {
+    return { started: 0, failed: total, total, error: String(e) };
+  }
+}
+
 chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   if (!["GET_IMAGE_METADATA", "DOWNLOAD_IMAGES_ZIP"].includes(msg?.type)) return false;
   (async () => {
@@ -631,133 +818,17 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     }
 
     if (msg?.type === "DOWNLOAD_IMAGES_ZIP") {
-      const images = Array.isArray(msg.images) ? msg.images : [];
-      let packed = 0;
-      let failed = 0;
-      const entries = [];
-      let archiveSize = 22; // ZIP end-of-central-directory record.
-      const metadataRows = [];
-      let metadataTextBytes = 0;
-      const addMetadataRow = (item) => {
-        const row = buildMetadataSummaryRow(item);
-        // Bound retained summaries too, including failed/missing-URL rows.
-        // Six bytes/code unit reserves UTF-8 plus JSON/CSV escaping overhead.
-        metadataTextBytes += JSON.stringify(row).length * 6;
-        if (metadataTextBytes > 1024 * 1024) throw exportLimitError("1 MiB metadata working limit");
-        metadataRows.push(row);
-      };
-      const textEncoder = new TextEncoder();
-      const usedNames = new Set(["metadata/summary.json", "metadata/summary.csv"]);
-
-      for (let i = 0; i < images.length; i += 1) {
-        const image = images[i] || {};
-        const src = image.src;
-        let fileName = provisionalEntryName(src || "", i);
-        const metadataItem = {
-          index: i + 1,
-          fileName,
-          url: src || "",
-          scan: {
-            alt: image.alt || "",
-            width: image.width || 0,
-            height: image.height || 0,
-            sourceKind: image.sourceKind || ""
-          }
-        };
-
-        if (!src) {
-          failed += 1;
-          metadataItem.error = "Missing image URL.";
-          addMetadataRow(metadataItem);
-          continue;
-        }
-
-        try {
-          const remaining = MAX_EXPORT_ZIP_BYTES - archiveSize - zipEntrySize(fileName, 0);
-          if (remaining < 0) throw exportLimitError();
-          const { res, buf } = await fetchBytes(src, remaining);
-          metadataItem.fetchInfo = {
-            ok: res.ok,
-            status: res.status,
-            contentType: res.headers.get("content-type") || "",
-            contentLength: res.headers.get("content-length") || "",
-            lastModified: res.headers.get("last-modified") || ""
-          };
-          if (!res.ok) {
-            failed += 1;
-            metadataItem.error = `Fetch failed with status ${res.status}.`;
-            addMetadataRow(metadataItem);
-            continue;
-          }
-
-          // R16: never pack an HTML login wall or soft-404 as an image.
-          const sniff = sniffExportBody(new Uint8Array(buf), metadataItem.fetchInfo.contentType);
-          if (!sniff.ok) {
-            failed += 1;
-            metadataItem.error = sniff.reason;
-            addMetadataRow(metadataItem);
-            continue;
-          }
-          // R21: extension from the sniffed format (or content type), capped and unique.
-          fileName = makeEntryName(src, i, sniff.ext, usedNames);
-          metadataItem.fileName = fileName;
-          metadataItem.exif = await parseExifFromArrayBuffer(buf);
-          metadataItem.imageInfo = parseImageInfo(buf, metadataItem.fetchInfo.contentType);
-          archiveSize += zipEntrySize(fileName, buf.byteLength);
-          checkExportSize(archiveSize);
-          entries.push({
-            name: fileName,
-            data: new Uint8Array(buf)
-          });
-          addMetadataRow(metadataItem);
-          packed += 1;
-        } catch (e) {
-          if (e.code === "EXPORT_MEMORY_LIMIT") throw e;
-          failed += 1;
-          metadataItem.error = String(e);
-          addMetadataRow(metadataItem);
-        }
-      }
-
-      if (!entries.length) {
-        sendResponse({ started: 0, failed, total: images.length, error: "No images could be fetched." });
+      // R8: one export at a time; a second request is rejected, not queued.
+      if (exportRunning) {
+        sendResponse({ started: 0, failed: 0, total: Array.isArray(msg.images) ? msg.images.length : 0,
+          error: "Export already running", code: "EXPORT_BUSY" });
         return;
       }
-
-      const summaryJson = {
-        generatedAt: new Date().toISOString(),
-        totalRequested: images.length,
-        exportedImages: packed,
-        failedImages: failed,
-        items: metadataRows
-      };
-      for (const [name, text] of [
-        ['metadata/summary.json', JSON.stringify(summaryJson, null, 2)],
-        ['metadata/summary.csv', buildMetadataCsv(metadataRows)]
-      ]) {
-        // UTF-8 needs at least one byte per UTF-16 code unit. Reject clearly
-        // oversized text before allocating its encoded copy, then check exact bytes.
-        checkExportSize(archiveSize + zipEntrySize(name, text.length));
-        const data = textEncoder.encode(text);
-        archiveSize += zipEntrySize(name, data.byteLength);
-        checkExportSize(archiveSize);
-        entries.push({ name, data });
-      }
-
-      const zipBytes = buildZip(entries);
-      const zipDataUrl = `data:${ZIP_MIME};base64,${arrayBufferToBase64(zipBytes.buffer)}`;
-      const stamp = new Date().toISOString().replace(/[:.]/g, "-");
-
+      exportRunning = true;
       try {
-        await chrome.downloads.download({
-          url: zipDataUrl,
-          filename: `${ZIP_PREFIX}-${stamp}.zip`,
-          conflictAction: "uniquify",
-          saveAs: true
-        });
-        sendResponse({ started: packed, failed, total: images.length, zipped: true, metadataIncluded: true });
-      } catch (e) {
-        sendResponse({ started: 0, failed: images.length, total: images.length, error: String(e) });
+        sendResponse(await runZipExport(Array.isArray(msg.images) ? msg.images : [], _sender?.tab?.id));
+      } finally {
+        exportRunning = false;
       }
     }
   } catch (e) {

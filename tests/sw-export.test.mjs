@@ -7,6 +7,7 @@ import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { makeEntryName, provisionalEntryName, sniffExportBody, MAX_ENTRY_NAME_CHARS } from '../modules/export-names.js';
+import vm from 'node:vm';
 import { loadServiceWorker, readZip } from './sw-harness.mjs';
 
 const PNG = Buffer.from('89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000d49444154789c6300010000050001', 'hex');
@@ -104,4 +105,68 @@ test('R16 non-image bodies (200 text/html, JSON) are skipped with a reason; blob
   assert.match(items[5].error, /blob: URLs created by the page cannot be read/);
   assert.equal(sniffExportBody(new Uint8Array(0), 'image/png').ok, false);
   assert.equal(sniffExportBody(new Uint8Array([1, 2, 3]), 'image/x-unknown').ext, 'xunkn');
+});
+
+test('R8 a second concurrent ZIP export is rejected with "Export already running"; a later one works', async () => {
+  let release;
+  const gate = new Promise((r) => { release = r; });
+  const w = await exportWorker(async () => { await gate; return { body: PNG, headers: { 'content-type': 'image/png' } }; });
+  const first = w.exportZip([{ src: 'https://cdn.test/a.png' }]);
+  await new Promise((r) => setImmediate(r));
+  const second = await w.exportZip([{ src: 'https://cdn.test/b.png' }]);
+  assert.equal(second.error, 'Export already running');
+  assert.equal(second.code, 'EXPORT_BUSY');
+  release();
+  assert.equal((await first).started, 1);
+  assert.equal((await w.exportZip([{ src: 'https://cdn.test/c.png' }])).started, 1);
+  assert.equal(w.downloads.length, 2);
+  // A failed export also releases the lock.
+  const w2 = await exportWorker(async () => { throw new Error('net'); });
+  assert.match((await w2.exportZip([{ src: 'https://cdn.test/x.png' }])).error, /No images/);
+  assert.match((await w2.exportZip([{ src: 'https://cdn.test/x.png' }])).error, /No images/);
+});
+
+test('R15 export fetches 4 at a time, reports progress to the tab and keeps original order', async () => {
+  let active = 0, peak = 0;
+  const w = await exportWorker(async (url) => {
+    active++; peak = Math.max(peak, active);
+    await new Promise((r) => setTimeout(r, url.endsWith('0.png') ? 30 : 5));
+    active--;
+    return { body: PNG, headers: { 'content-type': 'image/png' } };
+  });
+  const images = Array.from({ length: 10 }, (_, i) => ({ src: `https://cdn.test/${i}.png` }));
+  const result = await w.exportZip(images, { tab: { id: 42 } });
+  assert.equal(result.started, 10);
+  assert.equal(peak, 4);
+  const progress = w.sent.map((s) => s.msg);
+  assert.ok(w.sent.every((s) => s.tabId === 42 && s.msg.type === 'IMV_EXPORT_PROGRESS'));
+  assert.deepEqual(progress.map((m) => m.done), [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+  assert.ok(progress.every((m) => m.total === 10));
+  assert.deepEqual(w.zipOf().slice(0, 10).map((e) => e.name), images.map((_, i) => `${String(i + 1).padStart(3, '0')}_${i}.png`));
+  // A closed tab (sendMessage rejects) must not break the export.
+  const w2 = await exportWorker({ 'https://cdn.test/a.png': { body: PNG, headers: { 'content-type': 'image/png' } } },
+    { tabs: { sendMessage: async () => { throw new Error('Could not establish connection. Receiving end does not exist.'); } } });
+  assert.equal((await w2.exportZip([{ src: 'https://cdn.test/a.png' }])).started, 1);
+});
+
+test('R15 per-item timeout and the export deadline pack what finished and count the rest as failed', async () => {
+  const hang = (_url, options) => new Promise((_, reject) => {
+    options.signal.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')));
+  });
+  const w = await exportWorker((url, options) => url.includes('slow') ? hang(url, options)
+    : { body: PNG, headers: { 'content-type': 'image/png' } });
+  vm.runInContext('EXPORT_LIMITS.itemTimeoutMs = 40; EXPORT_LIMITS.deadlineMs = 5000;', w.ctx);
+  const r1 = await w.exportZip([{ src: 'https://cdn.test/ok.png' }, { src: 'https://cdn.test/slow.png' }]);
+  assert.equal(r1.started, 1); assert.equal(r1.failed, 1);
+  assert.match(summaryOf(w.zipOf()).items[1].error, /Timed out after/);
+  // Deadline: slow items are aborted at the deadline, queued ones never start.
+  vm.runInContext('EXPORT_LIMITS.itemTimeoutMs = 60000; EXPORT_LIMITS.deadlineMs = 60;', w.ctx);
+  const imgs = [{ src: 'https://cdn.test/ok.png' }, ...Array.from({ length: 6 }, (_, i) => ({ src: `https://cdn.test/slow${i}.png` }))];
+  const t0 = Date.now();
+  const r2 = await w.exportZip(imgs);
+  assert.ok(Date.now() - t0 < 2000);
+  assert.equal(r2.started, 1); assert.equal(r2.failed, 6); assert.equal(r2.timedOut, true);
+  const items = summaryOf(w.zipOf()).items;
+  assert.ok(items.slice(1).every((i) => /Export time limit/.test(i.error)), JSON.stringify(items.map((i) => i.error)));
+  assert.equal(vm.runInContext('exportRunning', w.ctx), false);
 });
