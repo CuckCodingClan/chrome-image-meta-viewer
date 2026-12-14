@@ -2593,10 +2593,15 @@ function openOverlayWithPrefs(initialSelectedSrc) {
   imvPrefsPendingSrc = initialSelectedSrc || imvPrefsPendingSrc;
   if (imvPrefsLoading) return;
   imvPrefsLoading = true;
+  const loading = imvPrefs.load(imvPrefsStorage);
   const timeout = new Promise((resolve) => setTimeout(() => resolve(null), IMV_PREFS_LOAD_TIMEOUT_MS));
-  Promise.race([imvPrefs.load(imvPrefsStorage), timeout])
+  Promise.race([loading, timeout])
     .then((prefs) => {
-      if (!prefs) return;
+      if (!prefs) {
+        // Slow storage: open with current state now, apply prefs when they arrive.
+        loading.then(applyLatePrefs).catch(() => {});
+        return;
+      }
       applyPrefsToState(prefs);
       imvPrefsSaver.markSaved(prefs);
     })
@@ -2607,6 +2612,22 @@ function openOverlayWithPrefs(initialSelectedSrc) {
       imvPrefsPendingSrc = undefined;
       if (!overlayRoot) openOverlay(src);
     });
+}
+
+function applyLatePrefs(prefs) {
+  if (!overlayRoot || overlayClosing || !listEl) return;
+  applyPrefsToState(prefs);
+  imvPrefsSaver.markSaved(prefs);
+  if (sortSelectEl) sortSelectEl.value = listSortKey;
+  if (searchModeSelectEl) {
+    searchModeSelectEl.value = listSearchMode;
+    searchModeSelectEl.dispatchEvent(new Event("change"));
+  }
+  if (searchInputEl) searchInputEl.value = savedSearchQueryText ?? listSearchQuery;
+  savedSearchQueryText = null;
+  if (showVariantsToggleEl) showVariantsToggleEl.checked = showImageVariants;
+  listEl.parentElement?.style.setProperty("--imv-list-width", `${listColumnWidth}px`);
+  renderList(lastScannedImages, selectedImageSrc);
 }
 
 function setupPrefsHooks(root, body) {

@@ -84,3 +84,20 @@ test('nextTypeFilters keeps choices for types the current page lacks',()=>{
  // missing previous choice behaves as all types
  assert.deepEqual(P.nextTypeFilters(null,['jpeg'],['png','jpeg']),all.filter(t=>t!=='png'));
 });
+
+test('content.js applies loaded prefs to list state and module selections',()=>{
+ const vm=require('node:vm'),fs=require('node:fs'),path=require('node:path');
+ const calls={};
+ const context=vm.createContext({URL,console,setTimeout,clearTimeout,window:{location:{href:'https://example.test/'}},
+  chrome:{runtime:{onMessage:{addListener(){}}}},
+  ImageMetaScopes:{setScopeType:t=>calls.scope=t,getScopeType:()=>calls.scope},
+  ImageMetaPreviewModes:{setMode:m=>calls.mode=m,getMode:()=>calls.mode}});
+ for(const f of ['modules/shared.js','modules/prefs.js','content.js'])vm.runInContext(fs.readFileSync(path.join(__dirname,'..',f),'utf8'),context);
+ const run=c=>vm.runInContext(c,context);
+ run(`applyPrefsToState(ImageMetaPrefs.normalize({listSortKey:'date',listSearchMode:'path',listSearchQuery:'Canon',listTypeFilters:['png'],showImageVariants:true,scopeType:'waveform',previewMode:'alpha',listWidth:500}))`);
+ assert.equal(run('listSortKey'),'date');assert.equal(run('listSearchMode'),'path');assert.equal(run('listSearchQuery'),'canon');
+ assert.deepEqual(run('Array.from(listTypeFilters)'),['png']);assert.equal(run('showImageVariants'),true);assert.equal(run('listColumnWidth'),500);
+ assert.equal(calls.scope,'waveform');assert.equal(calls.mode,'alpha');
+ const saved=run('ImageMetaPrefs.normalize(collectPrefs())');
+ assert.equal(saved.scopeType,'waveform');assert.equal(saved.previewMode,'alpha');assert.equal(saved.listWidth,500);assert.deepEqual(saved.listTypeFilters,['png']);
+});

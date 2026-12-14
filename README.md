@@ -80,6 +80,7 @@ Chrome extension (MV3) that overlays image metadata (EXIF, source, dimensions) o
 - Includes image analysis scopes with histogram, waveform, and vectorscope views.
 - Supports switching between images from the details view using the mouse wheel.
 - Exports the current visible or filtered scan result as a ZIP archive with the image files plus JSON/CSV metadata summaries via the list-panel download button.
+- Remembers sort, search mode and query, type filters, the variants toggle, the last scope and preview mode, and the list width (drag the divider between list and details) across overlay opens and page loads.
 - Works on all URLs covered by the extension permissions.
 
 ## Planned Features
@@ -88,7 +89,6 @@ Possible future items to track here:
 
 1. User-configurable metadata fields and list columns.
 2. Additional scan controls, such as domain rules, duplicate grouping, source-type toggles, visible-only scans, and minimum-size filters.
-3. Saved preferences for sort, filter, search, and panel layout.
 4. Better handling for inaccessible cross-origin resources where browser permissions allow it.
 5. More export options, such as extra summary formats and richer scan-source data in exports.
 6. Further duplicate detection and grouping, including trickier near-duplicate variants with noisy query strings.
