@@ -2604,6 +2604,40 @@ function scanNow(selectedSrc) {
 
 // Set while the close animation runs; calling it removes the overlay at once.
 let finishPendingClose = null;
+let overlayDetachObserver = null;
+
+// The overlay is a plain <div> appended to <html>; it only renders in HTML
+// documents (an SVG or XML document as documentElement would not show it).
+function canHostOverlay() {
+  const root = document.documentElement;
+  if (!root) return false;
+  const ns = root.namespaceURI;
+  if (ns && ns !== "http://www.w3.org/1999/xhtml") return false;
+  return String(root.tagName || "").toLowerCase() === "html";
+}
+
+// The page removed the overlay (SPA re-render, hydration, document.open):
+// tear everything down so keys reach the page again and the next toggle opens.
+function handleOverlayDetached() {
+  if (!overlayRoot || overlayRoot.isConnected) return false;
+  closeOverlay();
+  finishPendingClose?.();
+  return true;
+}
+
+function watchOverlayDetach() {
+  overlayDetachObserver?.disconnect?.();
+  overlayDetachObserver = null;
+  if (typeof MutationObserver !== "function" || !document.documentElement) return;
+  try {
+    overlayDetachObserver = new MutationObserver(() => {
+      if (overlayRoot && !overlayRoot.isConnected) handleOverlayDetached();
+    });
+    overlayDetachObserver.observe(document.documentElement, { childList: true });
+  } catch {
+    overlayDetachObserver = null;
+  }
+}
 // A toolbar toggle while prefs are still loading cancels the pending open.
 let imvPrefsOpenCancelled = false;
 
@@ -2681,9 +2715,12 @@ function closeOverlay() {
     document.removeEventListener("keydown", overlayKeyHandler, true);
     overlayKeyHandler = null;
   }
+  overlayDetachObserver?.disconnect?.();
+  overlayDetachObserver = null;
 }
 
 function openOverlay(initialSelectedSrc) {
+  if (!canHostOverlay()) return;
   overlayClosing = false;
   overlayRoot = document.createElement("div");
   overlayRoot.id = "imv-overlay-root";
@@ -2944,11 +2981,13 @@ function openOverlay(initialSelectedSrc) {
   overlayRoot.appendChild(backdrop);
   overlayRoot.appendChild(panelEl);
   document.documentElement.appendChild(overlayRoot);
+  watchOverlayDetach();
   requestAnimationFrame(() => {
     if (overlayRoot) overlayRoot.classList.add("is-open");
   });
 
   overlayKeyHandler = (event) => {
+    if (handleOverlayDetached()) return;
     const action = globalThis.ImageMetaShortcuts?.resolveShortcut?.({
       key: event.key,
       shiftKey: event.shiftKey,
@@ -3043,6 +3082,7 @@ function applyPrefsToState(prefs) {
 
 // Loads prefs before the overlay is built so the first renderList already uses them.
 function openOverlayWithPrefs(initialSelectedSrc) {
+  if (!canHostOverlay()) return;
   if (!imvPrefsSaver) {
     openOverlay(initialSelectedSrc);
     return;
@@ -3341,6 +3381,7 @@ function runShortcutAction(action, event) {
 }
 
 function toggleOverlay() {
+  handleOverlayDetached();
   if (imvPrefsLoading && !overlayRoot) {
     // Second click while the first open still waits for prefs: cancel it
     // (a third click opens again).
@@ -3362,6 +3403,7 @@ function toggleOverlay() {
 
 function openOverlayForImage(srcUrl) {
   if (!srcUrl) return;
+  handleOverlayDetached();
 
   if (imvPrefsLoading && !overlayRoot) {
     imvPrefsOpenCancelled = false;

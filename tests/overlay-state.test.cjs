@@ -77,3 +77,40 @@ test('context-menu open during the close animation selects the image without thr
   await tick(5);
   assert.equal(run('detailsEl'), null);
 });
+
+test('overlay removed by the page tears down the key handler; next toggle opens a new one (R19)', async () => {
+  const { run, document } = loadContent({ images: [img(1), img(2)] });
+  run('openOverlay()');
+  await tick(5);
+  const first = run('overlayRoot');
+  first.remove(); // SPA re-render drops our root
+  const e = document.dispatch('keydown', { key: 'j', target: document.body });
+  assert.equal(e.defaultPrevented, false, 'keys reach the page again');
+  assert.equal(run('overlayKeyHandler'), null);
+  run('toggleOverlay()');
+  await tick(5);
+  assert.ok(run('Boolean(overlayRoot)') && run('overlayRoot') !== first && run('overlayRoot.isConnected'));
+});
+
+test('MutationObserver on documentElement notices the detach without a key press (R19)', async () => {
+  let callback;
+  class MO { constructor(cb) { callback = cb; } observe() {} disconnect() {} }
+  const { run } = loadContent({ images: [img(1)], MutationObserver: MO });
+  run('openOverlay()');
+  await tick(5);
+  run('overlayRoot').remove();
+  callback([]);
+  assert.equal(run('overlayKeyHandler'), null);
+  await tick(5);
+  assert.equal(run('overlayRoot'), null);
+});
+
+test('no overlay on SVG/XML documents (R19)', () => {
+  const { run, document } = loadContent({ images: [img(1)] });
+  document.documentElement.namespaceURI = 'http://www.w3.org/2000/svg';
+  document.documentElement.tagName = 'SVG';
+  run('toggleOverlay()');
+  assert.equal(run('overlayRoot'), null);
+  assert.equal(run('overlayKeyHandler'), null);
+});
+
