@@ -1,4 +1,9 @@
 const TYPE_SIZES = { 1: 1, 2: 1, 3: 2, 4: 4, 5: 8, 7: 1, 9: 4, 10: 8 };
+// parseTiffInfo needs only these IFD0 tags; everything else (and the raw values) is extractExif's job,
+// so a standalone TIFF is expanded once, not twice (R12).
+const USED_TAGS = new Set([0x0100, 0x0101, 0x0102, 0x0103, 0x0106, 0x0112, 0x0115, 0x011a, 0x011b, 0x0128]);
+// The used tags are scalars or per-sample arrays; real files have count <= 16.
+const MAX_VALUES_PER_ENTRY = 1024;
 
 function readAscii(view, offset, length) {
   let out = "";
@@ -12,7 +17,7 @@ function readAscii(view, offset, length) {
 
 function readValue(view, tiffStart, entryOffset, type, count, valueOffsetRaw, littleEndian) {
   const valueSize = TYPE_SIZES[type];
-  if (!valueSize) return null;
+  if (!valueSize || count > MAX_VALUES_PER_ENTRY) return null;
   const totalSize = valueSize * count;
   const valueOffset = totalSize <= 4 ? entryOffset + 8 : tiffStart + valueOffsetRaw;
   if (valueOffset < 0 || valueOffset + totalSize > view.byteLength) return null;
@@ -48,6 +53,7 @@ function readIfd(view, tiffStart, ifdOffset, littleEndian) {
     const entryOffset = start + 2 + i * 12;
     if (entryOffset + 12 > view.byteLength) break;
     const tag = view.getUint16(entryOffset, littleEndian);
+    if (!USED_TAGS.has(tag)) continue;
     const type = view.getUint16(entryOffset + 2, littleEndian);
     const itemCount = view.getUint32(entryOffset + 4, littleEndian);
     const valueOffsetRaw = view.getUint32(entryOffset + 8, littleEndian);

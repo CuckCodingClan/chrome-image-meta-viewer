@@ -78,6 +78,24 @@ const TAGS_GPS = {
   0x001d: "GPSDateStamp"
 };
 
+// Expansion limits (R12). Many IFD entries may point at the same bytes, so without a total budget a
+// 60 KB JPEG expands to hundreds of millions of values. Costs are upper-bound JSON characters.
+const MAX_VALUES_PER_ENTRY = 65536; // larger counts are reported as null (unchanged behaviour)
+const MAX_ENTRIES = 1024; // total IFD entries read per parse (real files use < 200)
+const SMALL_VALUE_CHARS = 128; // values up to this size only count against MAX_ENTRIES
+const MIN_BUDGET_CHARS = 256 * 1024;
+const MAX_BUDGET_CHARS = 4 * 1024 * 1024;
+const SUMMARY_ITEMS = 8;
+// JSON characters per element including the separator ("65535," / "-1.2345678901234567e-10,").
+const ELEMENT_CHARS = { 1: 4, 3: 6, 4: 11, 5: 24, 7: 4, 9: 12, 10: 24 };
+
+// Large values share a budget proportional to the TIFF payload: honest data never expands to more
+// than 4 characters per source byte (BYTE as "255,"), reused bytes (the bomb) hit the cap.
+function createBudget(byteLength) {
+  const chars = Math.min(MAX_BUDGET_CHARS, Math.max(MIN_BUDGET_CHARS, byteLength * 4));
+  return { chars, entries: MAX_ENTRIES, skippedEntries: 0, summarizedValues: 0 };
+}
+
 function readAscii(view, offset, length) {
   let out = "";
   for (let i = 0; i < length; i += 1) {
@@ -86,6 +104,29 @@ function readAscii(view, offset, length) {
     out += String.fromCharCode(c);
   }
   return out;
+}
+
+function estimateChars(type, count) {
+  if (type === 2) return count + 2; // lower bound; the exact cost is charged after reading
+  return count * (ELEMENT_CHARS[type] || 24) + 2;
+}
+
+// JSON.stringify length of a readAscii result (control characters, quote and backslash are escaped).
+function jsonStringChars(text) {
+  let n = 2;
+  for (let i = 0; i < text.length; i += 1) {
+    const c = text.charCodeAt(i);
+    n += c < 0x20 ? 6 : c === 0x22 || c === 0x5c ? 2 : 1;
+  }
+  return n;
+}
+
+// Charges the budget; returns false if the value does not fit (caller summarizes it instead).
+function takeBudget(budget, cost) {
+  if (cost <= SMALL_VALUE_CHARS) return true;
+  if (cost > budget.chars) return false;
+  budget.chars -= cost;
+  return true;
 }
 
 function readNumber(view, offset, type, littleEndian) {
@@ -107,10 +148,10 @@ function readRational(view, offset, signed, littleEndian) {
   return num / den;
 }
 
-function readValue(view, tiffStart, entryOffset, type, count, valueOffsetRaw, littleEndian) {
+function readValue(view, tiffStart, entryOffset, type, count, valueOffsetRaw, littleEndian, budget) {
   const valueSize = TYPE_SIZES[type];
   // Bound expansion of attacker-controlled counts (notably MakerNote blobs).
-  if (!valueSize || count > 65536) return null;
+  if (!valueSize || count > MAX_VALUES_PER_ENTRY) return null;
 
   const totalSize = valueSize * count;
   // TIFF stores small values (<= 4 bytes) directly in the entry's value field.
@@ -118,8 +159,17 @@ function readValue(view, tiffStart, entryOffset, type, count, valueOffsetRaw, li
 
   if (valueOffset < 0 || valueOffset + totalSize > view.byteLength) return null;
 
+  const fits = takeBudget(budget, estimateChars(type, count));
+  if (!fits) budget.summarizedValues += 1;
+
   if (type === 2) {
-    return readAscii(view, valueOffset, count);
+    if (fits) {
+      const text = readAscii(view, valueOffset, count);
+      const extra = jsonStringChars(text) - (count + 2);
+      if (extra <= 0 || takeBudget(budget, extra)) return text;
+      budget.summarizedValues += 1;
+    }
+    return { truncated: true, count, first: readAscii(view, valueOffset, Math.min(count, 256)) };
   }
 
   const readOne = (idx) => {
@@ -131,12 +181,13 @@ function readValue(view, tiffStart, entryOffset, type, count, valueOffsetRaw, li
 
   if (count === 1) return readOne(0);
 
+  const n = fits ? count : Math.min(count, SUMMARY_ITEMS);
   const arr = [];
-  for (let i = 0; i < count; i += 1) arr.push(readOne(i));
-  return arr;
+  for (let i = 0; i < n; i += 1) arr.push(readOne(i));
+  return fits ? arr : { truncated: true, count, first: arr };
 }
 
-function readIFD(view, tiffStart, ifdOffset, tagsMap, littleEndian) {
+function readIFD(view, tiffStart, ifdOffset, tagsMap, littleEndian, budget) {
   const out = {};
   const start = tiffStart + ifdOffset;
   if (start + 2 > view.byteLength) return out;
@@ -145,6 +196,11 @@ function readIFD(view, tiffStart, ifdOffset, tagsMap, littleEndian) {
   for (let i = 0; i < numEntries; i += 1) {
     const entryOffset = start + 2 + i * 12;
     if (entryOffset + 12 > view.byteLength) break;
+    if (budget.entries <= 0) {
+      budget.skippedEntries += 1;
+      continue;
+    }
+    budget.entries -= 1;
 
     const tag = view.getUint16(entryOffset, littleEndian);
     const type = view.getUint16(entryOffset + 2, littleEndian);
@@ -152,7 +208,7 @@ function readIFD(view, tiffStart, ifdOffset, tagsMap, littleEndian) {
     const valueOffsetRaw = view.getUint32(entryOffset + 8, littleEndian);
 
     const name = tagsMap[tag] || `Tag_${tag.toString(16)}`;
-    const value = readValue(view, tiffStart, entryOffset, type, count, valueOffsetRaw, littleEndian);
+    const value = readValue(view, tiffStart, entryOffset, type, count, valueOffsetRaw, littleEndian, budget);
     out[name] = value;
   }
 
@@ -227,19 +283,20 @@ export function extractExif(arrayBuffer) {
   const magic = view.getUint16(tiffStart + 2, littleEndian);
   if (magic !== 42) return {};
 
+  const budget = createBudget(view.byteLength);
   const ifd0Offset = view.getUint32(tiffStart + 4, littleEndian);
-  const ifd0 = readIFD(view, tiffStart, ifd0Offset, TAGS_IFD0, littleEndian);
+  const ifd0 = readIFD(view, tiffStart, ifd0Offset, TAGS_IFD0, littleEndian, budget);
 
   const exif = {};
   Object.assign(exif, ifd0);
 
   if (typeof ifd0.ExifIFDPointer === "number") {
-    const exifIfd = readIFD(view, tiffStart, ifd0.ExifIFDPointer, TAGS_EXIF, littleEndian);
+    const exifIfd = readIFD(view, tiffStart, ifd0.ExifIFDPointer, TAGS_EXIF, littleEndian, budget);
     Object.assign(exif, exifIfd);
   }
 
   if (typeof ifd0.GPSInfoIFDPointer === "number") {
-    const gps = readIFD(view, tiffStart, ifd0.GPSInfoIFDPointer, TAGS_GPS, littleEndian);
+    const gps = readIFD(view, tiffStart, ifd0.GPSInfoIFDPointer, TAGS_GPS, littleEndian, budget);
     exif.GPS = gps;
 
     const lat = toGpsDecimal(gps.GPSLatitude, gps.GPSLatitudeRef);
@@ -249,6 +306,10 @@ export function extractExif(arrayBuffer) {
     }
   }
 
+  if (budget.summarizedValues || budget.skippedEntries) {
+    // Hostile or broken file: say what was shortened instead of silently dropping it.
+    exif._truncated = { summarizedValues: budget.summarizedValues, skippedEntries: budget.skippedEntries };
+  }
   return exif;
 }
 
