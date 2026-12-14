@@ -168,3 +168,17 @@ test('aspect ratio is formatted landscape-first with common ratios, gcd terms or
  assert.equal(fmt(0,100),'');
  assert.equal(fmt(100,''),'');
 });
+
+test('list card hides the date line when metadata has no date',()=>{
+ const makeEl=()=>({style:{},dataset:{},children:[],classList:{add(){},remove(){},toggle(){}},
+  appendChild(c){this.children.push(c);return c},addEventListener(){},setAttribute(){}});
+ const run=setup({document:{createElement:makeEl}});
+ run(`globalThis.__row=createImageRow({src:'https://example.test/a.jpg'},false,{width:3000,height:2000,fileSize:1000})`);
+ const dateEl=run('__row.children[1].children[2]');
+ assert.equal(dateEl.style.display,'none');
+ assert.equal(dateEl.textContent,'');
+ run(`__row.__imvAssignListMeta({width:3000,height:2000,date:'2024-05-01'})`);
+ assert.equal(dateEl.style.display,'');
+ assert.equal(dateEl.textContent,'2024-05-01');
+ assert.equal(run('__row.children[1].children[1].textContent'),'3000 x 2000 (3:2)');
+});

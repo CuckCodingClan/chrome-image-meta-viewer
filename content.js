@@ -2011,7 +2011,8 @@ function createImageRow(img, isSelected, preloadedListMeta = null, variantCount 
         : "Unknown";
     const fileSizeText = formatFileSize(listMeta.fileSize);
     size.textContent = resolution;
-    dateEl.textContent = listMeta.date || "-";
+    dateEl.textContent = listMeta.date || "";
+    dateEl.style.display = listMeta.date ? "" : "none";
     fileSizeEl.textContent = fileSizeText ? `Size: ${fileSizeText}` : "Size: -";
     if (listMeta.copyright) {
       copyrightEl.style.display = "";
