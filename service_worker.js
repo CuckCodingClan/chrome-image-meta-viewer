@@ -751,6 +751,7 @@ async function runZipExport(images, tabId) {
   // Assemble in the original order so names and rows are deterministic.
   let packed = 0;
   let failed = 0;
+  const failureReasons = []; // per failed item, in order (bounded), for the overlay status line
   const entries = [];
   let archiveSize = 22;
   const metadataRows = [];
@@ -776,6 +777,7 @@ async function runZipExport(images, tabId) {
     } else {
       metadataItem.error = error || "Unknown error.";
       failed += 1;
+      if (failureReasons.length < 500) failureReasons.push(String(metadataItem.error).slice(0, 200));
     }
     const row = buildMetadataSummaryRow(metadataItem);
     // Bound retained summaries too, including failed/missing-URL rows.
@@ -786,7 +788,7 @@ async function runZipExport(images, tabId) {
   }
 
   if (!entries.length) {
-    return { started: 0, failed, total, error: "No images could be fetched." };
+    return { started: 0, failed, total, error: "No images could be fetched.", failureReasons };
   }
 
   const textEncoder = new TextEncoder();
@@ -820,7 +822,7 @@ async function runZipExport(images, tabId) {
       conflictAction: "uniquify",
       saveAs: true
     });
-    return { started: packed, failed, total, zipped: true, metadataIncluded: true, timedOut: deadlineHit };
+    return { started: packed, failed, total, zipped: true, metadataIncluded: true, timedOut: deadlineHit, failureReasons };
   } catch (e) {
     return { started: 0, failed: total, total, error: String(e) };
   }
