@@ -122,15 +122,19 @@ async function fetchBytes(url, exportRemaining = Infinity) {
   }
 }
 
-function arrayBufferToBase64(arrayBuffer) {
-  const bytes = new Uint8Array(arrayBuffer);
-  const chunkSize = 0x8000;
-  let binary = "";
-  for (let i = 0; i < bytes.length; i += chunkSize) {
-    const chunk = bytes.subarray(i, i + chunkSize);
-    binary += String.fromCharCode(...chunk);
+// Native toBase64 (Chrome 140+) when present; otherwise btoa per 48 KiB chunk. The chunk
+// size is a multiple of 3, so per-chunk outputs carry no padding and join byte-identically.
+const BASE64_CHUNK = 3 * 16384;
+function arrayBufferToBase64(input) {
+  const bytes = ArrayBuffer.isView(input)
+    ? new Uint8Array(input.buffer, input.byteOffset, input.byteLength)
+    : new Uint8Array(input);
+  if (typeof bytes.toBase64 === "function") return bytes.toBase64();
+  const parts = [];
+  for (let i = 0; i < bytes.length; i += BASE64_CHUNK) {
+    parts.push(btoa(String.fromCharCode.apply(null, bytes.subarray(i, i + BASE64_CHUNK))));
   }
-  return btoa(binary);
+  return parts.join("");
 }
 
 async function parseExifFromArrayBuffer(arrayBuffer) {
