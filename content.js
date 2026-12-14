@@ -2651,7 +2651,7 @@ function scanNow(selectedSrc) {
     if (selected) {
       if (safeAbsoluteUrl(selected.src) !== selectedImageSrc) updateSelectedRow(selected.src);
       loadAndShowMetadata(selected);
-      setStatusMessage(`Found ${images.length} image(s). Showing selected image metadata.`);
+      setStatusMessage(`Found ${shared.formatImageCount(images.length)}.`);
       return;
     }
     // Not in the DOM scan (cross-origin frame, image removed since the click,
@@ -2666,8 +2666,8 @@ function scanNow(selectedSrc) {
       updateSelectedRow(target);
       loadAndShowMetadata(entry);
       setStatusMessage(hasCrossOriginFrames()
-        ? `Found ${images.length} image(s). The clicked image is likely inside a cross-origin frame the page scan cannot read; showing it on its own.`
-        : `Found ${images.length} image(s). The clicked image was not in the page scan; showing it on its own.`);
+        ? `Found ${shared.formatImageCount(images.length)}. The clicked image is likely inside a cross-origin frame the page scan cannot read; showing it on its own.`
+        : `Found ${shared.formatImageCount(images.length)}. The clicked image was not in the page scan; showing it on its own.`);
       return;
     }
     detailsEl.textContent = hasCrossOriginFrames()
@@ -2678,13 +2678,13 @@ function scanNow(selectedSrc) {
     if (firstVisible) {
       updateSelectedRow(firstVisible.src);
       loadAndShowMetadata(firstVisible);
-      setStatusMessage(`Found ${images.length} image(s). Showing first image metadata.`);
+      setStatusMessage(`Found ${shared.formatImageCount(images.length)}.`);
       return;
     }
     detailsEl.textContent = "No images found on this page.";
   }
 
-  setStatusMessage(`Found ${images.length} image(s). Click one to view metadata.`);
+  setStatusMessage(`Found ${shared.formatImageCount(images.length)}. Click one to view metadata.`);
 }
 
 // Set while the close animation runs; calling it removes the overlay at once.

@@ -16,6 +16,12 @@
     return value.replace(/^(\d{4}):(\d{2}):(\d{2})/, "$1-$2-$3");
   }
 
+  // "1 image", "3 images" for status lines.
+  function formatImageCount(count) {
+    const n = Number(count) || 0;
+    return `${n} ${n === 1 ? "image" : "images"}`;
+  }
+
   function toPositiveInt(value) {
     const raw = Array.isArray(value) ? value[0] : value;
     const num = Number(raw);
@@ -277,6 +283,7 @@
     createTaskQueue,
     getFileName,
     formatExifDate,
+    formatImageCount,
     toPositiveInt,
     toListMetadata,
     formatValue,
