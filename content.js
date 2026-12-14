@@ -1581,18 +1581,18 @@ function applyListSortAndFilter(items) {
   return filtered;
 }
 
+// The scanner only reports things the page renders as images, so a row is kept
+// unless it is proven not to be one: the fetch returned a non-image content type
+// AND the bytes carried no image signature (no parsed format). Extension-less
+// URLs (/_next/image, Unsplash, avatars), blob: URLs and rows whose metadata is
+// still loading or failed to load stay visible.
 function shouldKeepListItem(item) {
-  const fileType = String(item.listMeta.fileType || "").toLowerCase();
   if (item.normalizedType) return true;
-  if (fileType.startsWith("image/")) return true;
+  const fileType = String(item.listMeta?.fileType || "").toLowerCase();
+  if (!fileType || fileType.startsWith("image/")) return true;
   const src = String(item.img?.src || "").toLowerCase();
-  if (fileType && !fileType.startsWith("image/")) {
-    // Some hosts return non-image content-types to extension fetches.
-    // Keep entries that still look like real image URLs.
-    if (src.startsWith("data:image/")) return true;
-    if (/\.(png|jpe?g|gif|webp|svg|avif|heic|heif|jxl|bmp|tiff?|ico)([?#].*)?$/.test(src)) return true;
-    return false;
-  }
+  // Some hosts return non-image content-types to extension fetches.
+  // Keep entries that still look like real image URLs.
   if (src.startsWith("data:image/")) return true;
   if (/\.(png|jpe?g|gif|webp|svg|avif|heic|heif|jxl|bmp|tiff?|ico)([?#].*)?$/.test(src)) return true;
   return false;

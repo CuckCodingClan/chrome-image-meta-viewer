@@ -182,3 +182,18 @@ test('list card hides the date line when metadata has no date',()=>{
  assert.equal(dateEl.textContent,'2024-05-01');
  assert.equal(run('__row.children[1].children[1].textContent'),'3000 x 2000 (3:2)');
 });
+
+test('extension-less, blob and failed rows stay listed unless proven non-image (R2)',()=>{
+ const run=setup();
+ const keep=(src,listMeta)=>run(`(()=>{const listMeta=${JSON.stringify(listMeta)};return shouldKeepListItem({img:{src:${JSON.stringify(src)},sourceKind:'img'},listMeta,normalizedType:normalizeListType(listMeta.fileType,${JSON.stringify(src)})})})()`);
+ const empty={date:'',copyright:'',fileType:'',width:0,height:0,fileSize:0};
+ for(const src of ['https://site.test/_next/image?url=%2Fhero.jpg&w=1920&q=75','https://images.unsplash.com/photo-1500530855697?ixlib=rb-4.0.3&w=1080','https://i.pravatar.cc/300','blob:https://site.test/6f1c2d7e-0000-4000-8000-000000000000'])
+  assert.equal(keep(src,empty),true,src);
+ // Image magic detected despite a wrong content type: kept.
+ assert.equal(keep('https://i.pravatar.cc/300',{...empty,fileType:'png'}),true);
+ assert.equal(keep('https://i.pravatar.cc/300',{...empty,fileType:'image/jpeg'}),true);
+ // Proven non-image: content type not image and no parsed format.
+ assert.equal(keep('https://site.test/page',{...empty,fileType:'text/html'}),false);
+ // Image-like URL with a misleading content type stays.
+ assert.equal(keep('https://site.test/a.jpg',{...empty,fileType:'application/octet-stream'}),true);
+});
