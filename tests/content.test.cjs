@@ -68,7 +68,7 @@ test('content metadata hydration is deduplicated and limited to four requests',a
  assert.equal(calls,10);assert.equal(peak,4);
  assert.equal(run('imageMetaCache.size'),10);
 });
-test('transient metadata failure is retried rather than cached permanently',async()=>{
+test('transient metadata failure is negatively cached for a short TTL, then retried',async()=>{
  let calls=0;
  const run=setup({chrome:{runtime:{onMessage:{addListener(){}},sendMessage:async()=>{
   if(++calls===1)throw Error('temporary');
@@ -76,6 +76,9 @@ test('transient metadata failure is retried rather than cached permanently',asyn
  }}}});
  await run(`getListMetadataForImage('https://example.test/retry.png')`);
  assert.equal(run('imageMetaCache.size'),0);
+ await run(`getListMetadataForImage('https://example.test/retry.png')`);
+ assert.equal(calls,1,'a failure is not refetched within the TTL');
+ run(`{const realNow=Date.now;Date.now=()=>realNow()+LIST_META_FAILURE_TTL_MS+1000;}`);
  const meta=await run(`getListMetadataForImage('https://example.test/retry.png')`);
  assert.equal(calls,2);assert.equal(meta.width,90);
 });

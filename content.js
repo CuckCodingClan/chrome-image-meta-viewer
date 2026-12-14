@@ -43,9 +43,15 @@ const filterButtons = new Map();
 let availableFilterTypes = new Set();
 let showImageVariants = false;
 let visibleListImages = [];
-const imageMetaCache = globalThis.ImageMetaShared.createBoundedCache(512);
+const LIST_META_CACHE_MIN = 512;
+const LIST_META_CACHE_MAX = 5000;
+const LIST_META_FAILURE_TTL_MS = 60000;
+const LIST_SEARCH_DEBOUNCE_MS = 120;
+let listSearchDebounceTimer = null;
+const imageMetaCache = globalThis.ImageMetaShared.createBoundedCache(LIST_META_CACHE_MIN);
 const imageMetaInflight = new Map();
-const imageColorStatsCache = globalThis.ImageMetaShared.createBoundedCache(512);
+const listMetaFailures = globalThis.ImageMetaShared.createExpiringSet(LIST_META_FAILURE_TTL_MS, LIST_META_CACHE_MAX);
+const imageColorStatsCache = globalThis.ImageMetaShared.createBoundedCache(LIST_META_CACHE_MIN);
 const imageColorStatsInflight = new Map();
 const imageAnalysisCache = globalThis.ImageMetaShared.createBoundedCache(128);
 const shared = globalThis.ImageMetaShared;
@@ -71,7 +77,12 @@ function requestImageMetadata(message, priority = false) {
   }
   const inflightKey = `${key}::${Boolean(message.includeDataUrl)}`;
   if (detailMetadataInflight.has(inflightKey)) return detailMetadataInflight.get(inflightKey);
-  const request = metadataQueue.run(() => chrome.runtime.sendMessage(message), priority).then((meta) => {
+  // state.started tells clearQueuedListWork() which requests are only queued.
+  const state = { started: false };
+  const request = metadataQueue.run(() => {
+    state.started = true;
+    return chrome.runtime.sendMessage(message);
+  }, priority).then((meta) => {
     if (message.includeDataUrl && meta?.fetchInfo?.ok === true && !meta.error &&
         !/(?:^|,)\s*(?:no-store|no-cache)\b/i.test(String(meta.headers?.["cache-control"] || ""))) {
       const bytes = JSON.stringify(meta).length * 2;
@@ -92,6 +103,7 @@ function requestImageMetadata(message, priority = false) {
     if (detailMetadataInflight.get(inflightKey) === request) detailMetadataInflight.delete(inflightKey);
   });
   detailMetadataInflight.set(inflightKey, request);
+  request.imvState = state;
   return request;
 }
 const scopes = globalThis.ImageMetaScopes;
@@ -159,24 +171,31 @@ async function getListMetadataForImage(srcUrl) {
 
   if (imageMetaCache.has(key)) return imageMetaCache.get(key);
   if (imageMetaInflight.has(key)) return imageMetaInflight.get(key);
+  // Recently failed: answer from the negative cache instead of refetching on
+  // every keystroke, sort or filter change.
+  if (listMetaFailures.has(key)) return { ...EMPTY_LIST_META };
 
-  const promise = requestImageMetadata({ type: "GET_IMAGE_METADATA", url: srcUrl })
+  const request = requestImageMetadata({ type: "GET_IMAGE_METADATA", url: srcUrl, listOnly: true });
+  const promise = request
     .then((meta) => {
       if (meta?.error || meta?.fetchInfo?.error || meta?.fetchInfo?.ok === false) {
         throw new Error(meta?.error || meta?.fetchInfo?.error || "Image fetch failed");
       }
       const listMeta = toListMetadata(meta || {});
       imageMetaCache.set(key, listMeta);
-      imageMetaInflight.delete(key);
+      if (imageMetaInflight.get(key) === promise) imageMetaInflight.delete(key);
       return listMeta;
     })
-    .catch(() => {
+    .catch((error) => {
       const empty = { ...EMPTY_LIST_META };
-      // Do not cache transient failures or cancellation as permanent metadata.
-      imageMetaInflight.delete(key);
+      if (imageMetaInflight.get(key) === promise) imageMetaInflight.delete(key);
+      // Cancellation (close/rescan) is not a failure. Real failures are cached
+      // briefly so they are retried after the TTL or an explicit rescan.
+      if (error?.name !== "AbortError") listMetaFailures.add(key);
       return empty;
     });
 
+  promise.imvState = request.imvState;
   imageMetaInflight.set(key, promise);
   return promise;
 }
@@ -184,6 +203,33 @@ async function getListMetadataForImage(srcUrl) {
 function getCachedListMetadataForImage(srcUrl) {
   const key = safeAbsoluteUrl(srcUrl);
   return imageMetaCache.get(key) || EMPTY_LIST_META;
+}
+
+// List metadata is ~1 KB per image: size the cache to the scan so a large page
+// never evicts rows it still shows (which used to refetch them on every render).
+function sizeListMetaCache(scannedCount) {
+  const wanted = Math.max(LIST_META_CACHE_MIN, Math.min(LIST_META_CACHE_MAX, Math.ceil((Number(scannedCount) || 0) * 1.25)));
+  if (imageMetaCache.limit !== wanted) imageMetaCache.resize(wanted);
+  if (imageColorStatsCache.limit !== wanted) imageColorStatsCache.resize(wanted);
+}
+
+// Known = cached metadata or a recent failure; known rows are never re-requested
+// by search, sort or filter changes.
+function isListMetaKnown(key) {
+  return imageMetaCache.has(key) || listMetaFailures.has(key);
+}
+
+// Drops queued (not yet started) list work, e.g. on rescan or close. The
+// in-flight maps are pruned synchronously too: the rejected promises settle
+// later, and a new scan must not pick them up as "already requested".
+function clearQueuedListWork() {
+  metadataQueue.clear();
+  colorAnalysisQueue.clear();
+  for (const map of [detailMetadataInflight, imageMetaInflight, imageColorStatsInflight]) {
+    for (const [key, pending] of Array.from(map)) {
+      if (!pending?.imvState?.started) map.delete(key);
+    }
+  }
 }
 
 function isColorSortKey(value) {
@@ -293,20 +339,25 @@ async function getColorStatsForImage(srcUrl) {
   if (imageColorStatsCache.has(key)) return imageColorStatsCache.get(key);
   if (imageColorStatsInflight.has(key)) return imageColorStatsInflight.get(key);
 
-  const promise = colorAnalysisQueue.run(() => requestImageMetadata({ type: "GET_IMAGE_METADATA", url: srcUrl, includeDataUrl: true })
-    .then((meta) => computeColorStatsFromSource(meta?.imageDataUrl || srcUrl)))
+  const state = { started: false };
+  const promise = colorAnalysisQueue.run(() => {
+    state.started = true;
+    return requestImageMetadata({ type: "GET_IMAGE_METADATA", url: srcUrl, includeDataUrl: true })
+      .then((meta) => computeColorStatsFromSource(meta?.imageDataUrl || srcUrl));
+  })
     .then((stats) => {
       imageColorStatsCache.set(key, stats || { ...EMPTY_COLOR_STATS });
-      imageColorStatsInflight.delete(key);
+      if (imageColorStatsInflight.get(key) === promise) imageColorStatsInflight.delete(key);
       return imageColorStatsCache.get(key);
     })
     .catch(() => {
       const empty = { ...EMPTY_COLOR_STATS };
       // A retry after reopening should be allowed.
-      imageColorStatsInflight.delete(key);
+      if (imageColorStatsInflight.get(key) === promise) imageColorStatsInflight.delete(key);
       return empty;
     });
 
+  promise.imvState = state;
   imageColorStatsInflight.set(key, promise);
   return promise;
 }
@@ -2094,7 +2145,9 @@ function renderList(images, selectedSrc, hydrate = true) {
   if (!hydrate) return;
   const hydrationToken = ++listHydrationToken;
   const colorToken = ++listColorHydrationToken;
-  const missing = images.filter((img) => !imageMetaCache.has(safeAbsoluteUrl(img.src)));
+  // Only unknown rows are requested: cached metadata and recent failures are
+  // reused, and rows already in flight are awaited instead of re-requested.
+  const missing = images.filter((img) => !isListMetaKnown(safeAbsoluteUrl(img.src)));
   const missingColor = isColorSortKey(listSortKey)
     ? images.filter((img) => !imageColorStatsCache.has(safeAbsoluteUrl(img.src))) : [];
   if (!missing.length && !missingColor.length) return;
@@ -2329,9 +2382,14 @@ async function onDetailsKvCopy(event) {
 function scanNow(selectedSrc) {
   activeMetadataRequestId += 1;
   listMultiSelection = { selected: new Set(), anchor: "" };
+  // A rescan starts over: drop the previous scan's queued work and retry
+  // images that failed before.
+  clearQueuedListWork();
+  listMetaFailures.clear();
   setStatusMessage("Scanning...");
   const images = collectImages();
   lastScannedImages = images;
+  sizeListMetaCache(images.length);
   selectedImageSrc = selectedSrc ? safeAbsoluteUrl(selectedSrc) : "";
   renderList(images, selectedImageSrc);
 
@@ -2362,8 +2420,11 @@ function closeOverlay() {
 
   closeFullscreenImage();
   imvPrefsSaver?.flush();
-  metadataQueue.clear();
-  colorAnalysisQueue.clear();
+  clearQueuedListWork();
+  if (listSearchDebounceTimer) {
+    clearTimeout(listSearchDebounceTimer);
+    listSearchDebounceTimer = null;
+  }
   // Invalidate pending work immediately, not after the closing animation.
   activeMetadataRequestId += 1;
   listRenderToken += 1;
@@ -2524,8 +2585,15 @@ function openOverlay(initialSelectedSrc) {
   searchInputEl.setAttribute("aria-label", "Search image list");
   searchInputEl.title = globalThis.ImageMetaSearchQuery.FIELD_HELP;
   searchInputEl.addEventListener("input", () => {
-    listSearchQuery = String(searchInputEl.value || "").trim().toLowerCase();
-    renderList(lastScannedImages, selectedImageSrc);
+    // Debounced: typing a word renders once, not once per keystroke. Rendering
+    // never re-requests rows whose metadata is already known.
+    if (listSearchDebounceTimer) clearTimeout(listSearchDebounceTimer);
+    listSearchDebounceTimer = setTimeout(() => {
+      listSearchDebounceTimer = null;
+      if (!searchInputEl) return;
+      listSearchQuery = String(searchInputEl.value || "").trim().toLowerCase();
+      renderList(lastScannedImages, selectedImageSrc);
+    }, LIST_SEARCH_DEBOUNCE_MS);
   });
 
   searchModeSelectEl = document.createElement("select");
