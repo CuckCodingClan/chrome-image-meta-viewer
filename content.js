@@ -2450,6 +2450,7 @@ function closeOverlay() {
   const finalizeClose = () => {
     if (rootToRemove.parentNode) rootToRemove.remove();
     if (overlayRoot === rootToRemove) {
+      scopes?.dispose?.(); // Release scope frame cache, last frames and WebGL state (R5/P4).
       overlayRoot = null;
       listEl = null;
       listItemsEl = null;

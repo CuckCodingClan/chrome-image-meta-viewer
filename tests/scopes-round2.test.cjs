@@ -281,3 +281,121 @@ test('missing inline pixel copy is explained by fetch status, type, size or blob
   assert.equal(d('https://a.test/x.jpg', { error: 'TypeError: Failed to fetch' }), 'fetch failed');
   assert.equal(d('https://a.test/x.jpg', { ok: true, contentType: 'image/jpeg' }), '');
 });
+
+// R5 / P4 ----------------------------------------------------------------
+function listenerTarget(name) {
+  const live = new Set();
+  return { name, live, addEventListener(type, fn, opts) {
+    const entry = { type, fn }; live.add(entry);
+    opts?.signal?.addEventListener('abort', () => live.delete(entry));
+  }, removeEventListener(type, fn) { for (const e of live) if (e.type === type && e.fn === fn) live.delete(e); },
+  dispatch(type, event) { for (const e of [...live]) if (e.type === type) e.fn(event); } };
+}
+function cardDom(overlayRoot) {
+  const el = tag => {
+    const listeners = {};
+    const e = { tag, children: [], dataset: {}, style: {}, attributes: {}, isConnected: true, hidden: false,
+      classList: { set: new Set(), add(...c) { c.forEach(x => this.set.add(x)); }, remove(...c) { c.forEach(x => this.set.delete(x)); },
+        toggle(c, on) { if (on ?? !this.set.has(c)) this.set.add(c); else this.set.delete(c); }, contains(c) { return this.set.has(c); } },
+      setAttribute(k, v) { this.attributes[k] = String(v); }, removeAttribute(k) { delete this.attributes[k]; },
+      addEventListener(type, fn) { (listeners[type] ||= []).push(fn); }, fire(type, ev = {}) { (listeners[type] || []).forEach(fn => fn({ stopPropagation() {}, ...ev })); },
+      appendChild(c) { c.parent = this; this.children.push(c); return c; }, querySelectorAll: () => [], getContext: () => null,
+      contains(node) { for (let n = node; n; n = n.parent) if (n === this) return true; return false; },
+      closest(sel) { return sel === '#imv-overlay-root' && this.isConnected ? overlayRoot : null; } };
+    return e;
+  };
+  return { createElement: el };
+}
+
+test('detached scope cards leave no document listeners; outside-click only while settings are open (R5)', () => {
+  const documentTarget = listenerTarget('document');
+  const overlayRoot = listenerTarget('overlay');
+  const dom = cardDom(overlayRoot);
+  const h = loadScopes({ AbortController, document: Object.assign(documentTarget, dom) });
+  const cards = [];
+  for (let i = 0; i < 50; i += 1) {
+    const card = h.scopes.createScopeCard(dom, { getURL: p => p }, { complete: false, naturalWidth: 0, dataset: {}, addEventListener() {} });
+    cards.push(card);
+  }
+  assert.equal(documentTarget.live.size, 0, 'no per-card document listener');
+  assert.equal(overlayRoot.live.size, 0, 'closed settings panels register nothing');
+
+  const settingsBtn = c => c.children[0].children.find(b => b.classList.contains('imv-scope-settings-btn'));
+  const panel = c => c.children.find(x => x.className === 'imv-scope-settings');
+  settingsBtn(cards[0]).fire('click');
+  assert.ok(panel(cards[0]).classList.contains('is-open'));
+  assert.equal(overlayRoot.live.size, 1);
+  overlayRoot.dispatch('pointerdown', { target: panel(cards[0]) });
+  assert.ok(panel(cards[0]).classList.contains('is-open'), 'clicks inside the panel keep it open');
+  overlayRoot.dispatch('pointerdown', { target: {} });
+  assert.ok(!panel(cards[0]).classList.contains('is-open'), 'outside click closes');
+  assert.equal(overlayRoot.live.size, 0, 'listener removed on close');
+
+  settingsBtn(cards[1]).fire('click');
+  settingsBtn(cards[1]).fire('click');
+  assert.equal(overlayRoot.live.size, 0, 'toggle-close removes the listener');
+
+  // Navigation detaches a card with its panel still open: dispose() on overlay close releases it.
+  settingsBtn(cards[2]).fire('click');
+  assert.equal(overlayRoot.live.size, 1);
+  cards[2].isConnected = false;
+  h.scopes.dispose();
+  assert.equal(overlayRoot.live.size, 0);
+});
+
+test('dispose clears the scope frame cache and last frames, and disposes the GPU backend (P4)', () => {
+  let gpuDisposed = 0;
+  const h = loadScopes({ ImageMetaScopeGpu: { dispose() { gpuDisposed += 1; } } });
+  const pixels = new Uint8ClampedArray(23 * 13 * 4).fill(128);
+  h.canvas.dataset.imvSourceKey = 'https://example.test/a.jpg';
+  let strokes = 0;
+  h.ctx.stroke = () => { strokes += 1; };
+  h.api.drawWaveformFromPixels(pixels, 23, 13, h.canvas, null, 1.35, 1);
+  const first = strokes;
+  assert.ok(first > 0);
+  h.api.drawWaveformFromPixels(pixels, 23, 13, h.canvas, null, 1.35, 1);
+  assert.equal(strokes, first, 'second render comes from the frame cache');
+  h.scopes.dispose();
+  assert.equal(gpuDisposed, 1);
+  h.api.drawWaveformFromPixels(pixels, 23, 13, h.canvas, null, 1.35, 1);
+  assert.ok(strokes > first, 'cache was cleared by dispose');
+  assert.doesNotThrow(() => loadScopes().scopes.dispose(), 'dispose without a GPU backend');
+});
+
+test('GPU dispose drops context, buffers and CPU arrays; next render re-initializes (P4)', () => {
+  const calls = [];
+  const makeGl = () => ({
+    VERTEX_SHADER: 1, FRAGMENT_SHADER: 2, ARRAY_BUFFER: 3, DYNAMIC_DRAW: 4, COLOR_BUFFER_BIT: 5, FLOAT: 6, TRIANGLES: 7, BLEND: 8, DITHER: 9, ONE: 1, ONE_MINUS_SRC_ALPHA: 10,
+    isContextLost: () => false, createShader: () => ({}), shaderSource() {}, compileShader() {}, getShaderParameter: () => true,
+    createProgram: () => ({ program: true }), attachShader() {}, linkProgram() {}, getProgramParameter: () => true, deleteShader() {},
+    createBuffer: () => ({ buffer: true }), getUniformLocation: () => ({}), getAttribLocation: (p, n) => ['a_rgb', 'b_rgb', 'corner'].indexOf(n),
+    viewport() {}, clearColor() {}, clear() {}, bindBuffer() {}, bufferData() {}, bufferSubData() {}, useProgram() {}, enableVertexAttribArray() {},
+    vertexAttribPointer() {}, uniform2f() {}, uniform1f() {}, disable() {}, enable() {}, blendFunc() {}, drawArrays() {},
+    deleteBuffer: b => calls.push(['deleteBuffer', b]), deleteProgram: p => calls.push(['deleteProgram', p]),
+    getExtension: n => (n === 'WEBGL_lose_context' ? { loseContext: () => calls.push(['loseContext']) } : null)
+  });
+  let created = 0;
+  const context = vm.createContext({ Float32Array, Float64Array, Math, Number,
+    document: { createElement: () => { created += 1; return { width: 0, height: 0, addEventListener() {}, getContext: () => makeGl() }; } } });
+  vm.runInContext(fs.readFileSync(path.join(__dirname, '../modules/scope-gpu.js'), 'utf8'), context);
+  const gpu = context.ImageMetaScopeGpu;
+  const px = new Uint8ClampedArray(64 * 8 * 4).fill(90);
+  const opts = { width: 64, height: 64, xMin: 2, xMax: 60, yMin: 2, yMax: 60 };
+  const canvas = gpu.renderVectorscopeTrace(px, 64, 8, opts);
+  assert.ok(canvas);
+  gpu.dispose();
+  assert.deepEqual(calls.map(c => c[0]), ['deleteBuffer', 'deleteProgram', 'loseContext']);
+  assert.equal(canvas.width, 1, 'backing store released');
+  assert.ok(gpu.renderVectorscopeTrace(px, 64, 8, opts));
+  assert.equal(created, 2, 'a fresh context is created after dispose');
+  assert.doesNotThrow(() => { gpu.dispose(); gpu.dispose(); });
+});
+
+test('closing the overlay disposes scope and GPU state (R5/P4 hook)', async () => {
+  let disposed = 0;
+  const { run } = setupContent({ ImageMetaScopes: { dispose() { disposed += 1; } } });
+  run(`overlayRoot = { classList: { remove() {}, add() {} }, parentNode: null }; panelEl = null; closeOverlay();`);
+  await new Promise(resolve => setTimeout(resolve, 360));
+  assert.equal(disposed, 1);
+  assert.equal(run('overlayRoot'), null);
+});

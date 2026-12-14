@@ -221,5 +221,22 @@
     return {available:!!(s&&!s.failed&&!s.lost&&!s.gl.isContextLost()),
       renderer,backend:'webgl',drawCalls:s?.drawCalls||0};
   }
-  global.ImageMetaScopeGpu=Object.freeze({renderVectorscopeTrace,renderWaveformTrace,getStatus});
+  // Drops the WebGL context, its buffers and the CPU-side vertex/luma arrays.
+  // The next render re-creates them (one shader compile).
+  function dispose() {
+    const s=state;
+    state=undefined;
+    if(!s) return;
+    try {
+      const gl=s.gl;
+      if(gl&&!gl.isContextLost()) {
+        if(s.buffer) gl.deleteBuffer(s.buffer);
+        if(s.program) gl.deleteProgram(s.program);
+        gl.getExtension('WEBGL_lose_context')?.loseContext();
+      }
+    } catch(e) { /* Context teardown is best effort. */ }
+    s.data=null;s.luma=null;s.buffer=null;s.program=null;s.capacity=0;
+    if(s.canvas){s.canvas.width=1;s.canvas.height=1;}
+  }
+  global.ImageMetaScopeGpu=Object.freeze({renderVectorscopeTrace,renderWaveformTrace,getStatus,dispose});
 })(typeof window!=='undefined'?window:globalThis);

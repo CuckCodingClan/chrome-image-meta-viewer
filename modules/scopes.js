@@ -70,6 +70,7 @@
     return frame;
   }
 
+  const openSettingsControllers = new Set();
   const scopeFrameCache = new Map();
   let scopeFrameCacheBytes = 0;
   const SCOPE_FRAME_CACHE_BYTES = 32 * 1024 * 1024;
@@ -1183,31 +1184,49 @@
     );
     settingsPanel.appendChild(traceSetting.row);
 
+    // The outside-click listener exists only while the panel is open, and is
+    // attached to the overlay root (which dies with the overlay), so detached
+    // cards (keyboard/wheel navigation never clicks) are not kept alive.
+    let outsideClick = null;
+    const stopOutsideClick = () => {
+      if (!outsideClick) return;
+      outsideClick.abort();
+      openSettingsControllers.delete(outsideClick);
+      outsideClick = null;
+    };
     const closeSettings = () => {
+      stopOutsideClick();
       settingsPanel.classList.remove("is-open", "is-sliding");
       settingsBtn.classList.remove("is-active");
       settingsBtn.setAttribute("aria-expanded", "false");
+    };
+    const onOutsidePointerDown = (event) => {
+      const target = event.target;
+      if (scopeCard.isConnected && (settingsPanel.contains(target) || settingsBtn.contains(target))) return;
+      closeSettings();
+    };
+    const startOutsideClick = () => {
+      stopOutsideClick();
+      if (typeof AbortController !== "function") return;
+      const host = scopeCard.closest?.("#imv-overlay-root") || scopeCard.ownerDocument || doc;
+      if (!host?.addEventListener) return;
+      outsideClick = new AbortController();
+      openSettingsControllers.add(outsideClick);
+      host.addEventListener("pointerdown", onOutsidePointerDown, { capture: true, signal: outsideClick.signal });
     };
 
     settingsBtn.addEventListener("click", (event) => {
       event.stopPropagation();
       const isOpen = !settingsPanel.classList.contains("is-open");
-      settingsPanel.classList.toggle("is-open", isOpen);
-      settingsBtn.classList.toggle("is-active", isOpen);
-      settingsBtn.setAttribute("aria-expanded", String(isOpen));
-    });
-
-    const onDocPointerDown = (event) => {
-      if (!scopeCard.isConnected) {
-        document.removeEventListener("pointerdown", onDocPointerDown, true);
+      if (!isOpen) {
+        closeSettings();
         return;
       }
-      if (!settingsPanel.classList.contains("is-open")) return;
-      const target = event.target;
-      if (settingsPanel.contains(target) || settingsBtn.contains(target)) return;
-      closeSettings();
-    };
-    document.addEventListener("pointerdown", onDocPointerDown, true);
+      settingsPanel.classList.add("is-open");
+      settingsBtn.classList.add("is-active");
+      settingsBtn.setAttribute("aria-expanded", "true");
+      startOutsideClick();
+    });
 
     const attachSliderDragOpacity = (inputEl) => {
       if (!inputEl) return;
@@ -1258,12 +1277,26 @@
     return scopeCard;
   }
 
+  // Releases everything the scopes keep between renders. Called when the
+  // overlay closes; all state is rebuilt lazily on the next render.
+  function dispose() {
+    for (const controller of openSettingsControllers) controller.abort();
+    openSettingsControllers.clear();
+    scopeFrameCache.clear();
+    scopeFrameCacheBytes = 0;
+    lastHistogramNorm = null;
+    lastWaveformFrame = null;
+    lastVectorscopeFrame = null;
+    try { global.ImageMetaScopeGpu?.dispose?.(); } catch { /* GPU teardown is best effort. */ }
+  }
+
   function setScopeType(type) {
     if (type === "histogram" || type === "waveform" || type === "vectorscope") selectedScopeType = type;
   }
 
   global.ImageMetaScopes = {
     createScopeCard,
+    dispose,
     getScopeType: () => selectedScopeType,
     setScopeType
   };
