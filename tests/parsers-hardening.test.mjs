@@ -60,3 +60,44 @@ test('R12: honest large values within the budget are kept in full', () => {
   assert.equal(exif.Tag_111[count - 1], (count - 1) * 1000);
   assert.equal(exif._truncated, undefined);
 });
+
+// TIFF with an Exif IFD holding the given UNDEFINED (type 7) entries: [[tag, Buffer], ...].
+function tiffWithUndefined(entries) {
+  const ifd0Len = 2 + 12 + 4;
+  const exifStart = 8 + ifd0Len;
+  const exifLen = 2 + entries.length * 12 + 4;
+  let dataOffset = exifStart + exifLen;
+  const head = Buffer.alloc(dataOffset);
+  head.write('II'); head.writeUInt16LE(42, 2); head.writeUInt32LE(8, 4);
+  head.writeUInt16LE(1, 8); head.writeUInt16LE(0x8769, 10); head.writeUInt16LE(4, 12);
+  head.writeUInt32LE(1, 14); head.writeUInt32LE(exifStart, 18);
+  head.writeUInt16LE(entries.length, exifStart);
+  const data = [];
+  entries.forEach(([tag, bytes], i) => {
+    const e = exifStart + 2 + i * 12;
+    head.writeUInt16LE(tag, e); head.writeUInt16LE(7, e + 2); head.writeUInt32LE(bytes.length, e + 4);
+    if (bytes.length <= 4) bytes.copy(head, e + 8);
+    else { head.writeUInt32LE(dataOffset, e + 8); data.push(bytes); dataOffset += bytes.length; }
+  });
+  return Buffer.concat([head, ...data]);
+}
+
+test('P11: MakerNote becomes a lossless hex string, text-like UNDEFINED tags stay readable', () => {
+  const maker = Buffer.alloc(40000);
+  for (let i = 0; i < maker.length; i += 1) maker[i] = (i * 131 + 7) & 0xff;
+  const comment = Buffer.concat([Buffer.from('ASCII\0\0\0Hello comment'), Buffer.alloc(240)]);
+  const small = Buffer.from([1, 2, 3, 4, 5, 6, 7, 8]);
+  const exif = extractExif(ab(tiffWithUndefined([
+    [0x9000, Buffer.from('0232')], [0x9101, Buffer.from([1, 2, 3, 0])], [0x9286, comment],
+    [0x927c, maker], [0xc4a5, small]
+  ])));
+  assert.deepEqual(exif.ExifVersion, [48, 50, 51, 50]);
+  assert.deepEqual(exif.ComponentsConfiguration, [1, 2, 3, 0]);
+  assert.deepEqual(exif.UserComment, [...comment]);
+  assert.deepEqual(exif.Tag_c4a5, [...small]);
+  assert.equal(exif.MakerNote.bytes, 40000);
+  assert.ok(Buffer.from(exif.MakerNote.hex, 'hex').equals(maker));
+  const pretty = JSON.stringify(exif, null, 2);
+  assert.ok(pretty.length < 90000, `Raw EXIF card text is ${pretty.length} chars`);
+  assert.ok(pretty.split('\n').length < 400);
+});

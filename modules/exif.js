@@ -86,6 +86,23 @@ const SMALL_VALUE_CHARS = 128; // values up to this size only count against MAX_
 const MIN_BUDGET_CHARS = 256 * 1024;
 const MAX_BUDGET_CHARS = 4 * 1024 * 1024;
 const SUMMARY_ITEMS = 8;
+// Long BYTE/UNDEFINED blobs (MakerNote, PrintIM, ...) are returned as { bytes, hex } instead of a
+// number array: lossless, about 2 chars per byte instead of ~4 plus a pretty-print line each (P11).
+const HEX_MIN_BYTES = 65;
+// BYTE/UNDEFINED tags that hold text-like data; they keep the number-array form at any length.
+const TEXT_LIKE_BINARY_TAGS = new Set([
+  0x9000, // ExifVersion
+  0xa000, // FlashpixVersion
+  0x9101, // ComponentsConfiguration
+  0x9286, // UserComment
+  0xa300, // FileSource
+  0xa301, // SceneType
+  0x9c9b, 0x9c9c, 0x9c9d, 0x9c9e, 0x9c9f // XPTitle, XPComment, XPAuthor, XPKeywords, XPSubject
+]);
+const GPS_TEXT_LIKE_BINARY_TAGS = new Set([
+  0x001b, // GPSProcessingMethod
+  0x001c // GPSAreaInformation
+]);
 // JSON characters per element including the separator ("65535," / "-1.2345678901234567e-10,").
 const ELEMENT_CHARS = { 1: 4, 3: 6, 4: 11, 5: 24, 7: 4, 9: 12, 10: 24 };
 
@@ -104,6 +121,15 @@ function readAscii(view, offset, length) {
     out += String.fromCharCode(c);
   }
   return out;
+}
+
+function toHex(view, offset, length) {
+  const parts = new Array(length);
+  for (let i = 0; i < length; i += 1) {
+    const b = view.getUint8(offset + i);
+    parts[i] = (b < 16 ? "0" : "") + b.toString(16);
+  }
+  return parts.join("");
 }
 
 function estimateChars(type, count) {
@@ -148,7 +174,7 @@ function readRational(view, offset, signed, littleEndian) {
   return num / den;
 }
 
-function readValue(view, tiffStart, entryOffset, type, count, valueOffsetRaw, littleEndian, budget) {
+function readValue(view, tiffStart, entryOffset, type, count, valueOffsetRaw, littleEndian, budget, textLike) {
   const valueSize = TYPE_SIZES[type];
   // Bound expansion of attacker-controlled counts (notably MakerNote blobs).
   if (!valueSize || count > MAX_VALUES_PER_ENTRY) return null;
@@ -159,8 +185,14 @@ function readValue(view, tiffStart, entryOffset, type, count, valueOffsetRaw, li
 
   if (valueOffset < 0 || valueOffset + totalSize > view.byteLength) return null;
 
-  const fits = takeBudget(budget, estimateChars(type, count));
+  const asHex = (type === 1 || type === 7) && count >= HEX_MIN_BYTES && !textLike;
+  const fits = takeBudget(budget, asHex ? count * 2 + 24 : estimateChars(type, count));
   if (!fits) budget.summarizedValues += 1;
+
+  if (asHex) {
+    if (fits) return { bytes: count, hex: toHex(view, valueOffset, count) };
+    return { truncated: true, bytes: count, hex: toHex(view, valueOffset, Math.min(count, 256)) };
+  }
 
   if (type === 2) {
     if (fits) {
@@ -187,7 +219,7 @@ function readValue(view, tiffStart, entryOffset, type, count, valueOffsetRaw, li
   return fits ? arr : { truncated: true, count, first: arr };
 }
 
-function readIFD(view, tiffStart, ifdOffset, tagsMap, littleEndian, budget) {
+function readIFD(view, tiffStart, ifdOffset, tagsMap, littleEndian, budget, textLikeTags) {
   const out = {};
   const start = tiffStart + ifdOffset;
   if (start + 2 > view.byteLength) return out;
@@ -208,7 +240,8 @@ function readIFD(view, tiffStart, ifdOffset, tagsMap, littleEndian, budget) {
     const valueOffsetRaw = view.getUint32(entryOffset + 8, littleEndian);
 
     const name = tagsMap[tag] || `Tag_${tag.toString(16)}`;
-    const value = readValue(view, tiffStart, entryOffset, type, count, valueOffsetRaw, littleEndian, budget);
+    const value = readValue(view, tiffStart, entryOffset, type, count, valueOffsetRaw, littleEndian, budget,
+      textLikeTags.has(tag));
     out[name] = value;
   }
 
@@ -285,18 +318,20 @@ export function extractExif(arrayBuffer) {
 
   const budget = createBudget(view.byteLength);
   const ifd0Offset = view.getUint32(tiffStart + 4, littleEndian);
-  const ifd0 = readIFD(view, tiffStart, ifd0Offset, TAGS_IFD0, littleEndian, budget);
+  const ifd0 = readIFD(view, tiffStart, ifd0Offset, TAGS_IFD0, littleEndian, budget, TEXT_LIKE_BINARY_TAGS);
 
   const exif = {};
   Object.assign(exif, ifd0);
 
   if (typeof ifd0.ExifIFDPointer === "number") {
-    const exifIfd = readIFD(view, tiffStart, ifd0.ExifIFDPointer, TAGS_EXIF, littleEndian, budget);
+    const exifIfd = readIFD(view, tiffStart, ifd0.ExifIFDPointer, TAGS_EXIF, littleEndian, budget,
+      TEXT_LIKE_BINARY_TAGS);
     Object.assign(exif, exifIfd);
   }
 
   if (typeof ifd0.GPSInfoIFDPointer === "number") {
-    const gps = readIFD(view, tiffStart, ifd0.GPSInfoIFDPointer, TAGS_GPS, littleEndian, budget);
+    const gps = readIFD(view, tiffStart, ifd0.GPSInfoIFDPointer, TAGS_GPS, littleEndian, budget,
+      GPS_TEXT_LIKE_BINARY_TAGS);
     exif.GPS = gps;
 
     const lat = toGpsDecimal(gps.GPSLatitude, gps.GPSLatitudeRef);
