@@ -31,6 +31,16 @@
     return "";
   })();
 
+  const OVERLAY_ROOT_ID = "imv-overlay-root";
+
+  function isInsideSubtree(container, el) {
+    try {
+      return Boolean(container && el && typeof container.contains === "function" && container.contains(el));
+    } catch {
+      return false;
+    }
+  }
+
   function safeAbsoluteUrl(urlText, baseHref) {
     try {
       return new URL(urlText, baseHref).href;
@@ -183,10 +193,10 @@
     return out;
   }
 
-  function pickBestSrcsetCandidate(srcset) {
-    if (!srcset) return "";
-    let bestUrl = "";
-    let bestScore = -1;
+  // Parses a srcset into [{url, score}] (score = w descriptor, or x*1000, or 1).
+  function parseSrcset(srcset) {
+    const out = [];
+    if (!srcset) return out;
     // URLs may contain commas (notably data URLs and CDN transforms).
     // A candidate URL ends at whitespace; trailing commas delimit bare URLs.
     const parts = [];
@@ -222,12 +232,47 @@
         const x = Number.parseFloat(descriptor.slice(0, -1));
         if (Number.isFinite(x) && x > 0) score = x * 1000;
       }
+      out.push({ url: candidateUrl, score });
+    }
+    return out;
+  }
+
+  function pickBestSrcsetCandidate(srcset) {
+    let bestUrl = "";
+    let bestScore = -1;
+    for (const { url, score } of parseSrcset(srcset)) {
       if (score > bestScore) {
         bestScore = score;
-        bestUrl = candidateUrl;
+        bestUrl = url;
       }
     }
     return bestUrl;
+  }
+
+  // Every srcset candidate of an <img> and its <picture><source> siblings.
+  function collectSrcsetCandidates(imgEl) {
+    const out = [];
+    for (const name of SRCSET_ATTRS) out.push(...parseSrcset(getAttr(imgEl, name)));
+    const parent = imgEl.parentElement;
+    if (parent && String(parent.tagName || "").toLowerCase() === "picture" && parent.querySelectorAll) {
+      for (const sourceEl of parent.querySelectorAll("source")) {
+        for (const name of SRCSET_ATTRS) out.push(...parseSrcset(getAttr(sourceEl, name)));
+      }
+    }
+    return out;
+  }
+
+  // A small rendition for the list thumbnail: the smallest srcset candidate when
+  // there are several, else the rendered currentSrc. The analysed image (row
+  // identity) stays the largest candidate.
+  function pickThumbnailCandidate(imgEl) {
+    const candidates = collectSrcsetCandidates(imgEl);
+    if (candidates.length > 1) {
+      let smallest = candidates[0];
+      for (const candidate of candidates) if (candidate.score < smallest.score) smallest = candidate;
+      return smallest.url;
+    }
+    return String(imgEl.currentSrc || "").trim();
   }
 
   function collectImgCandidates(imgEl) {
@@ -308,7 +353,7 @@
     const groupedIndex = new Map();
     const visitedRoots = new WeakSet();
 
-    const addImage = (src, alt = "", width = 0, height = 0, sourceKind = "img", sourceBase = href) => {
+    const addImage = (src, alt = "", width = 0, height = 0, sourceKind = "img", sourceBase = href, thumbHints = null) => {
       if (!src) return;
       let absoluteSrc;
       try {
@@ -351,9 +396,26 @@
         sourceKind
       };
       const groupKey = getNormalizedImageGroupKey(absoluteSrc, href);
+      // Thumbnail hint: a smaller rendition of the same resource (same variant
+      // group), never a different image such as a lazy-load placeholder.
+      if (thumbHints) {
+        for (const hint of thumbHints) {
+          if (!hint) continue;
+          const hintAbs = safeAbsoluteUrl(hint, sourceBase);
+          if (hintAbs === absoluteSrc || !/^(https?:|blob:|data:image\/)/i.test(hintAbs)) continue;
+          if (getNormalizedImageGroupKey(hintAbs, href) !== groupKey) continue;
+          candidate.thumbSrc = hintAbs;
+          break;
+        }
+      }
       const existingIndex = groupedIndex.get(groupKey);
       if (existingIndex != null) {
-        results[existingIndex] = choosePreferredImageCandidate(results[existingIndex], candidate, href);
+        const existing = results[existingIndex];
+        const merged = choosePreferredImageCandidate(existing, candidate, href);
+        const thumbSrc = existing.thumbSrc || candidate.thumbSrc || "";
+        if (thumbSrc && thumbSrc !== merged.src) merged.thumbSrc = thumbSrc;
+        else delete merged.thumbSrc;
+        results[existingIndex] = merged;
         return;
       }
 
@@ -364,20 +426,34 @@
     const walkRoot = (root, rootBase = href) => {
       if (!root || !root.querySelectorAll || visitedRoots.has(root)) return;
       visitedRoots.add(root);
-      const addImageInRoot = (src, alt = "", width = 0, height = 0, kind = "img") =>
-        addImage(src, alt, width, height, kind, rootBase);
+      const addImageInRoot = (src, alt = "", width = 0, height = 0, kind = "img", thumbHints = null) =>
+        addImage(src, alt, width, height, kind, rootBase, thumbHints);
       const elements = root.querySelectorAll("*");
+      // The extension's own overlay (previews, fullscreen copies, thumbnails) is
+      // never page content. Ancestors precede descendants in document order, so
+      // remember the overlay root and skip everything it contains.
+      let skippedSubtree = null;
       for (const el of elements) {
+        if (skippedSubtree) {
+          if (isInsideSubtree(skippedSubtree, el)) continue;
+          skippedSubtree = null;
+        }
+        if (el.id === OVERLAY_ROOT_ID) {
+          skippedSubtree = el;
+          continue;
+        }
         const tag = String(el.tagName || "").toLowerCase();
         if (tag === "img") {
           const candidates = collectImgCandidates(el);
+          const thumbHints = [pickThumbnailCandidate(el), el.currentSrc];
           for (const candidate of candidates) {
             addImageInRoot(
               candidate,
               el.alt || "",
               el.naturalWidth || el.clientWidth,
               el.naturalHeight || el.clientHeight,
-              "img"
+              "img",
+              thumbHints
             );
           }
         }
@@ -452,6 +528,8 @@
 
   global.ImageMetaScanner = {
     safeAbsoluteUrl,
+    getNormalizedImageGroupKey,
+    parseSrcset,
     collectImages
   };
 })(globalThis);

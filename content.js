@@ -24,7 +24,8 @@ let listSearchQuery = "";
 let listSearchMode = "metadata";
 const FILTER_TYPES = ["jpeg", "png", "svg", "webp", "gif", "avif", "heif", "jxl", "bmp", "tiff", "ico"];
 const previewModes = globalThis.ImageMetaPreviewModes;
-const FILE_NAME_COMPARE_OPTIONS = { sensitivity: "base" };
+// One shared collator: localeCompare(…, options) builds a new one per call.
+const listCollator = new Intl.Collator(undefined, { sensitivity: "base" });
 const listTypeFilters = new Set(FILTER_TYPES);
 const FILTER_LABELS = {
   jpeg: "JPEG",
@@ -43,9 +44,21 @@ const filterButtons = new Map();
 let availableFilterTypes = new Set();
 let showImageVariants = false;
 let visibleListImages = [];
-const imageMetaCache = globalThis.ImageMetaShared.createBoundedCache(512);
+const LIST_META_CACHE_MIN = 512;
+const LIST_META_CACHE_MAX = 5000;
+const LIST_META_FAILURE_TTL_MS = 60000;
+const LIST_SEARCH_DEBOUNCE_MS = 120;
+let listSearchDebounceTimer = null;
+// While rows hydrate, re-sort / re-filter at most this often.
+const LIST_REFRESH_INTERVAL_MS = 250;
+let listRefreshTimer = null;
+// Row elements by canonical src, reused across renders and rescans.
+const listRowsByKey = new Map();
+let listRowObserver = null;
+const imageMetaCache = globalThis.ImageMetaShared.createBoundedCache(LIST_META_CACHE_MIN);
 const imageMetaInflight = new Map();
-const imageColorStatsCache = globalThis.ImageMetaShared.createBoundedCache(512);
+const listMetaFailures = globalThis.ImageMetaShared.createExpiringSet(LIST_META_FAILURE_TTL_MS, LIST_META_CACHE_MAX);
+const imageColorStatsCache = globalThis.ImageMetaShared.createBoundedCache(LIST_META_CACHE_MIN);
 const imageColorStatsInflight = new Map();
 const imageAnalysisCache = globalThis.ImageMetaShared.createBoundedCache(128);
 const shared = globalThis.ImageMetaShared;
@@ -71,7 +84,12 @@ function requestImageMetadata(message, priority = false) {
   }
   const inflightKey = `${key}::${Boolean(message.includeDataUrl)}`;
   if (detailMetadataInflight.has(inflightKey)) return detailMetadataInflight.get(inflightKey);
-  const request = metadataQueue.run(() => chrome.runtime.sendMessage(message), priority).then((meta) => {
+  // state.started tells clearQueuedListWork() which requests are only queued.
+  const state = { started: false };
+  const request = metadataQueue.run(() => {
+    state.started = true;
+    return chrome.runtime.sendMessage(message);
+  }, priority, inflightKey).then((meta) => {
     if (message.includeDataUrl && meta?.fetchInfo?.ok === true && !meta.error &&
         !/(?:^|,)\s*(?:no-store|no-cache)\b/i.test(String(meta.headers?.["cache-control"] || ""))) {
       const bytes = JSON.stringify(meta).length * 2;
@@ -92,6 +110,7 @@ function requestImageMetadata(message, priority = false) {
     if (detailMetadataInflight.get(inflightKey) === request) detailMetadataInflight.delete(inflightKey);
   });
   detailMetadataInflight.set(inflightKey, request);
+  request.imvState = state;
   return request;
 }
 const scopes = globalThis.ImageMetaScopes;
@@ -112,13 +131,74 @@ function safeAbsoluteUrl(urlText) {
   }
 }
 
+// Every URL a page <img> can render: currentSrc, src, all srcset candidates and
+// its <picture><source> candidates, absolutized against the element's document.
+function getRenderableUrlsForImgElement(imgEl) {
+  const base = imgEl.ownerDocument?.baseURI || window.location.href;
+  const out = new Set();
+  const add = (value) => {
+    const text = String(value || "").trim();
+    if (!text) return;
+    try { out.add(new URL(text, base).href); } catch { /* ignore invalid */ }
+  };
+  add(imgEl.currentSrc);
+  add(imgEl.src);
+  const parse = scanner?.parseSrcset || (() => []);
+  const srcsetOf = (el) => {
+    for (const name of ["srcset", "data-srcset", "data-lazy-srcset", "data-original-set"]) {
+      for (const candidate of parse(el.getAttribute?.(name) || "")) add(candidate.url);
+    }
+  };
+  srcsetOf(imgEl);
+  for (const name of ["data-src", "data-lazy-src", "data-original"]) add(imgEl.getAttribute?.(name));
+  const parent = imgEl.parentElement;
+  if (parent && String(parent.tagName || "").toLowerCase() === "picture") {
+    for (const source of parent.querySelectorAll?.("source") || []) {
+      srcsetOf(source);
+      add(source.getAttribute?.("src"));
+    }
+  }
+  return out;
+}
+
+// Finds the scan entry for a context-menu srcUrl. The scanner keeps the largest
+// srcset/variant candidate, so the clicked (rendered) URL is matched against
+// exact URLs, then variant group keys, then every candidate of the <img> that
+// rendered it.
 function findImageBySrc(images, srcUrl) {
   const target = safeAbsoluteUrl(srcUrl);
-  return (
-    images.find((img) => safeAbsoluteUrl(img.src) === target) ||
-    images.find((img) => img.src === srcUrl) ||
-    null
-  );
+  const exact = images.find((img) => safeAbsoluteUrl(img.src) === target) ||
+    images.find((img) => img.src === srcUrl);
+  if (exact) return exact;
+  const groupKeyOf = (url) => scanner?.getNormalizedImageGroupKey?.(url, window.location.href) || safeAbsoluteUrl(url);
+  const targetGroup = groupKeyOf(target);
+  const byGroup = images.find((img) => groupKeyOf(img.src) === targetGroup);
+  if (byGroup) return byGroup;
+  let pageImages = [];
+  try { pageImages = Array.from(document.querySelectorAll?.("img") || []); } catch { pageImages = []; }
+  for (const imgEl of pageImages) {
+    if (imgEl.closest?.("#imv-overlay-root")) continue;
+    const urls = getRenderableUrlsForImgElement(imgEl);
+    if (!urls.has(target)) continue;
+    const groups = new Set(Array.from(urls, groupKeyOf));
+    const match = images.find((img) => urls.has(safeAbsoluteUrl(img.src))) ||
+      images.find((img) => groups.has(groupKeyOf(img.src)));
+    if (match) return match;
+  }
+  return null;
+}
+
+function hasCrossOriginFrames() {
+  try {
+    for (const frame of document.querySelectorAll?.("iframe, frame") || []) {
+      try {
+        if (!frame.contentDocument) return true;
+      } catch {
+        return true;
+      }
+    }
+  } catch { /* ignore */ }
+  return false;
 }
 
 function getFileName(urlText) {
@@ -159,24 +239,31 @@ async function getListMetadataForImage(srcUrl) {
 
   if (imageMetaCache.has(key)) return imageMetaCache.get(key);
   if (imageMetaInflight.has(key)) return imageMetaInflight.get(key);
+  // Recently failed: answer from the negative cache instead of refetching on
+  // every keystroke, sort or filter change.
+  if (listMetaFailures.has(key)) return { ...EMPTY_LIST_META };
 
-  const promise = requestImageMetadata({ type: "GET_IMAGE_METADATA", url: srcUrl })
+  const request = requestImageMetadata({ type: "GET_IMAGE_METADATA", url: srcUrl, listOnly: true });
+  const promise = request
     .then((meta) => {
       if (meta?.error || meta?.fetchInfo?.error || meta?.fetchInfo?.ok === false) {
         throw new Error(meta?.error || meta?.fetchInfo?.error || "Image fetch failed");
       }
       const listMeta = toListMetadata(meta || {});
       imageMetaCache.set(key, listMeta);
-      imageMetaInflight.delete(key);
+      if (imageMetaInflight.get(key) === promise) imageMetaInflight.delete(key);
       return listMeta;
     })
-    .catch(() => {
+    .catch((error) => {
       const empty = { ...EMPTY_LIST_META };
-      // Do not cache transient failures or cancellation as permanent metadata.
-      imageMetaInflight.delete(key);
+      if (imageMetaInflight.get(key) === promise) imageMetaInflight.delete(key);
+      // Cancellation (close/rescan) is not a failure. Real failures are cached
+      // briefly so they are retried after the TTL or an explicit rescan.
+      if (error?.name !== "AbortError") listMetaFailures.add(key);
       return empty;
     });
 
+  promise.imvState = request.imvState;
   imageMetaInflight.set(key, promise);
   return promise;
 }
@@ -184,6 +271,33 @@ async function getListMetadataForImage(srcUrl) {
 function getCachedListMetadataForImage(srcUrl) {
   const key = safeAbsoluteUrl(srcUrl);
   return imageMetaCache.get(key) || EMPTY_LIST_META;
+}
+
+// List metadata is ~1 KB per image: size the cache to the scan so a large page
+// never evicts rows it still shows (which used to refetch them on every render).
+function sizeListMetaCache(scannedCount) {
+  const wanted = Math.max(LIST_META_CACHE_MIN, Math.min(LIST_META_CACHE_MAX, Math.ceil((Number(scannedCount) || 0) * 1.25)));
+  if (imageMetaCache.limit !== wanted) imageMetaCache.resize(wanted);
+  if (imageColorStatsCache.limit !== wanted) imageColorStatsCache.resize(wanted);
+}
+
+// Known = cached metadata or a recent failure; known rows are never re-requested
+// by search, sort or filter changes.
+function isListMetaKnown(key) {
+  return imageMetaCache.has(key) || listMetaFailures.has(key);
+}
+
+// Drops queued (not yet started) list work, e.g. on rescan or close. The
+// in-flight maps are pruned synchronously too: the rejected promises settle
+// later, and a new scan must not pick them up as "already requested".
+function clearQueuedListWork() {
+  metadataQueue.clear();
+  colorAnalysisQueue.clear();
+  for (const map of [detailMetadataInflight, imageMetaInflight, imageColorStatsInflight]) {
+    for (const [key, pending] of Array.from(map)) {
+      if (!pending?.imvState?.started) map.delete(key);
+    }
+  }
 }
 
 function isColorSortKey(value) {
@@ -293,20 +407,25 @@ async function getColorStatsForImage(srcUrl) {
   if (imageColorStatsCache.has(key)) return imageColorStatsCache.get(key);
   if (imageColorStatsInflight.has(key)) return imageColorStatsInflight.get(key);
 
-  const promise = colorAnalysisQueue.run(() => requestImageMetadata({ type: "GET_IMAGE_METADATA", url: srcUrl, includeDataUrl: true })
-    .then((meta) => computeColorStatsFromSource(meta?.imageDataUrl || srcUrl)))
+  const state = { started: false };
+  const promise = colorAnalysisQueue.run(() => {
+    state.started = true;
+    return requestImageMetadata({ type: "GET_IMAGE_METADATA", url: srcUrl, includeDataUrl: true })
+      .then((meta) => computeColorStatsFromSource(meta?.imageDataUrl || srcUrl));
+  })
     .then((stats) => {
       imageColorStatsCache.set(key, stats || { ...EMPTY_COLOR_STATS });
-      imageColorStatsInflight.delete(key);
+      if (imageColorStatsInflight.get(key) === promise) imageColorStatsInflight.delete(key);
       return imageColorStatsCache.get(key);
     })
     .catch(() => {
       const empty = { ...EMPTY_COLOR_STATS };
       // A retry after reopening should be allowed.
-      imageColorStatsInflight.delete(key);
+      if (imageColorStatsInflight.get(key) === promise) imageColorStatsInflight.delete(key);
       return empty;
     });
 
+  promise.imvState = state;
   imageColorStatsInflight.set(key, promise);
   return promise;
 }
@@ -365,7 +484,7 @@ function toPositiveNumber(value) {
 }
 
 function compareFileNames(aName, bName) {
-  return aName.localeCompare(bName, undefined, FILE_NAME_COMPARE_OPTIONS);
+  return listCollator.compare(aName, bName);
 }
 
 const COMMON_ASPECT_RATIOS = [
@@ -1583,7 +1702,7 @@ function compareListItems(a, b) {
     const aEmpty = aCopy.trim() === "";
     const bEmpty = bCopy.trim() === "";
     if (aEmpty !== bEmpty) return aEmpty ? 1 : -1;
-    const c = aCopy.localeCompare(bCopy, undefined, FILE_NAME_COMPARE_OPTIONS);
+    const c = listCollator.compare(aCopy, bCopy);
     if (c !== 0) return c;
     return compareFileNames(a.fileName, b.fileName);
   }
@@ -1620,18 +1739,18 @@ function applyListSortAndFilter(items) {
   return filtered;
 }
 
+// The scanner only reports things the page renders as images, so a row is kept
+// unless it is proven not to be one: the fetch returned a non-image content type
+// AND the bytes carried no image signature (no parsed format). Extension-less
+// URLs (/_next/image, Unsplash, avatars), blob: URLs and rows whose metadata is
+// still loading or failed to load stay visible.
 function shouldKeepListItem(item) {
-  const fileType = String(item.listMeta.fileType || "").toLowerCase();
   if (item.normalizedType) return true;
-  if (fileType.startsWith("image/")) return true;
+  const fileType = String(item.listMeta?.fileType || "").toLowerCase();
+  if (!fileType || fileType.startsWith("image/")) return true;
   const src = String(item.img?.src || "").toLowerCase();
-  if (fileType && !fileType.startsWith("image/")) {
-    // Some hosts return non-image content-types to extension fetches.
-    // Keep entries that still look like real image URLs.
-    if (src.startsWith("data:image/")) return true;
-    if (/\.(png|jpe?g|gif|webp|svg|avif|heic|heif|jxl|bmp|tiff?|ico)([?#].*)?$/.test(src)) return true;
-    return false;
-  }
+  // Some hosts return non-image content-types to extension fetches.
+  // Keep entries that still look like real image URLs.
   if (src.startsWith("data:image/")) return true;
   if (/\.(png|jpe?g|gif|webp|svg|avif|heic|heif|jxl|bmp|tiff?|ico)([?#].*)?$/.test(src)) return true;
   return false;
@@ -1923,6 +2042,7 @@ function renderMetadata(img, meta) {
 }
 
 async function loadAndShowMetadata(img) {
+  if (!detailsEl) return;
   const requestId = ++activeMetadataRequestId;
   const hasExistingContent = detailsEl.childElementCount > 0;
   if (!hasExistingContent) {
@@ -1936,17 +2056,17 @@ async function loadAndShowMetadata(img) {
       url: img.src,
       includeDataUrl: true
     }, true);
-    if (requestId !== activeMetadataRequestId) return;
+    if (requestId !== activeMetadataRequestId || !detailsEl) return;
     renderMetadata(img, meta || {});
   } catch (e) {
-    if (requestId !== activeMetadataRequestId) return;
+    if (requestId !== activeMetadataRequestId || !detailsEl) return;
     if (!hasExistingContent) {
       detailsEl.textContent = `Failed to load metadata: ${String(e)}`;
     } else {
       setStatusMessage(`Failed to load metadata: ${String(e)}`);
     }
   } finally {
-    if (requestId === activeMetadataRequestId) {
+    if (requestId === activeMetadataRequestId && detailsEl) {
       detailsEl.classList.remove("imv-details-loading");
     }
   }
@@ -1957,6 +2077,23 @@ function getImageVariantSizeScore(item) {
   const height = Number(item?.listMeta?.height || item?.img?.height || 0) || 0;
   const hintedArea = width * height;
   return hintedArea > 0 ? hintedArea : Math.max(width, height);
+}
+
+// URL-derived list keys, computed once per scanned image entry (a rescan makes
+// new entries) instead of on every render.
+const listItemKeysByImage = new WeakMap();
+function getListItemKeys(img) {
+  let keys = listItemKeysByImage.get(img);
+  if (!keys) {
+    keys = {
+      srcAbs: safeAbsoluteUrl(img.src),
+      fileName: getFileName(img.src),
+      groupKey: getImageVariantGroupKey({ img }),
+      urlType: normalizeListType("", img.src)
+    };
+    if (img && typeof img === "object") listItemKeysByImage.set(img, keys);
+  }
+  return keys;
 }
 
 function getImageVariantGroupKey(item) {
@@ -1986,8 +2123,8 @@ function buildVisibleImageItems(imageItems, selectedAbsolute) {
   const grouped = new Map();
   const selectedGroupBySrc = new Map();
   for (const item of imageItems) {
-    const groupKey = getImageVariantGroupKey(item);
-    const srcAbs = safeAbsoluteUrl(item.img.src);
+    const groupKey = item.groupKey ?? getImageVariantGroupKey(item);
+    const srcAbs = item.srcAbs ?? safeAbsoluteUrl(item.img.src);
     if (srcAbs) selectedGroupBySrc.set(srcAbs, groupKey);
     const existing = grouped.get(groupKey);
     if (!existing) {
@@ -2003,7 +2140,7 @@ function buildVisibleImageItems(imageItems, selectedAbsolute) {
   const visible = [];
   let selectedRowSrc = selectedAbsolute || "";
   for (const item of imageItems) {
-    const groupKey = getImageVariantGroupKey(item);
+    const groupKey = item.groupKey ?? getImageVariantGroupKey(item);
     const entry = grouped.get(groupKey);
     if (!entry || entry.representative !== item) continue;
     const variantCount = entry.variants.length;
@@ -2019,7 +2156,8 @@ function buildVisibleImageItems(imageItems, selectedAbsolute) {
     const selectedGroupKey = selectedGroupBySrc.get(selectedAbsolute);
     if (selectedGroupKey) {
       const selectedEntry = grouped.get(selectedGroupKey);
-      const representativeSrc = selectedEntry?.representative?.img?.src ? safeAbsoluteUrl(selectedEntry.representative.img.src) : "";
+      const representative = selectedEntry?.representative;
+      const representativeSrc = representative?.img?.src ? (representative.srcAbs ?? safeAbsoluteUrl(representative.img.src)) : "";
       if (representativeSrc) selectedRowSrc = representativeSrc;
     }
   }
@@ -2039,7 +2177,10 @@ function createImageRow(img, isSelected, preloadedListMeta = null, variantCount 
   thumb.className = "imv-thumb";
   thumb.loading = "lazy";
   thumb.decoding = "async";
-  thumb.src = img.src;
+  thumb.setAttribute("fetchpriority", "low");
+  // A smaller rendition the page already uses (smallest srcset candidate or
+  // currentSrc) when the scanner saw one; the row still analyses img.src.
+  thumb.src = img.thumbSrc || img.src;
 
   const meta = document.createElement("div");
   meta.className = "imv-meta";
@@ -2109,10 +2250,15 @@ function createImageRow(img, isSelected, preloadedListMeta = null, variantCount 
   };
 
   row.__imvAssignListMeta = assignListMeta;
+  row.__imvVariantEl = variantEl;
   if (preloadedListMeta) {
     assignListMeta(preloadedListMeta);
   } else {
-    getListMetadataForImage(img.src).then(assignListMeta);
+    const key = row.dataset.srcAbs;
+    getListMetadataForImage(img.src).then((listMeta) => {
+      // A cancelled request (close/rescan) leaves the row on "loading...".
+      if (isListMetaKnown(key)) assignListMeta(listMeta);
+    });
   }
 
   return row;
@@ -2124,13 +2270,16 @@ function renderList(images, selectedSrc, hydrate = true) {
   const token = ++listRenderToken;
 
   const items = images.map((img) => {
-    const listMeta = getCachedListMetadataForImage(img.src);
+    const keys = getListItemKeys(img);
+    const listMeta = imageMetaCache.get(keys.srcAbs) || EMPTY_LIST_META;
     return {
       img,
       listMeta,
-      colorStats: getCachedColorStatsForImage(img.src),
-      fileName: getFileName(img.src),
-      normalizedType: normalizeListType(listMeta.fileType, img.src)
+      colorStats: imageColorStatsCache.get(keys.srcAbs) || EMPTY_COLOR_STATS,
+      fileName: keys.fileName,
+      srcAbs: keys.srcAbs,
+      groupKey: keys.groupKey,
+      normalizedType: listMeta.fileType ? normalizeListType(listMeta.fileType, img.src) : keys.urlType
     };
   });
 
@@ -2148,9 +2297,6 @@ function renderList(images, selectedSrc, hydrate = true) {
   const visibleItems = visibleState.items;
   const selectedRowSrc = visibleState.selectedRowSrc;
   visibleListImages = visibleItems.map((x) => x.img);
-  const existingRows = new Map(Array.from(listItemsEl.children)
-    .filter((row) => row.dataset.srcAbs)
-    .map((row) => [row.dataset.srcAbs, row]));
   const fragment = document.createDocumentFragment();
   if (!visibleItems.length) {
     visibleListImages = [];
@@ -2162,12 +2308,21 @@ function renderList(images, selectedSrc, hydrate = true) {
   }
 
   for (const item of visibleItems) {
-    const src = safeAbsoluteUrl(item.img.src);
+    const src = item.srcAbs;
     const isSelected = Boolean(selectedRowSrc && src === selectedRowSrc);
-    const row = existingRows.get(src) || createImageRow(item.img, isSelected, item.listMeta, item.variantCount || 1);
+    // Unknown rows get null and keep "loading..." until their own request
+    // resolves; known rows (cached or recently failed) show their values.
+    const knownMeta = getKnownListMetadata(src);
+    let row = listRowsByKey.get(src);
+    if (!row) {
+      row = createImageRow(item.img, isSelected, knownMeta, item.variantCount || 1);
+      listRowsByKey.set(src, row);
+      listRowObserver?.observe?.(row);
+    } else if (knownMeta) {
+      row.__imvAssignListMeta?.(knownMeta);
+    }
     row.classList.toggle("imv-item-selected", isSelected);
-    row.__imvAssignListMeta?.(item.listMeta);
-    const variant = row.querySelector(".imv-variant-note");
+    const variant = row.__imvVariantEl || row.querySelector(".imv-variant-note");
     const variantCount = item.variantCount || 1;
     variant.textContent = variantCount > 1 ? `${variantCount} variants grouped` : "";
     variant.style.display = variantCount > 1 ? "" : "none";
@@ -2177,20 +2332,83 @@ function renderList(images, selectedSrc, hydrate = true) {
   listItemsEl.replaceChildren(fragment);
   syncListSelectionUi();
   if (!hydrate) return;
-  const hydrationToken = ++listHydrationToken;
-  const colorToken = ++listColorHydrationToken;
-  const missing = images.filter((img) => !imageMetaCache.has(safeAbsoluteUrl(img.src)));
-  const missingColor = isColorSortKey(listSortKey)
-    ? images.filter((img) => !imageColorStatsCache.has(safeAbsoluteUrl(img.src))) : [];
-  if (!missing.length && !missingColor.length) return;
-  Promise.all([
-    ...missing.map((img) => getListMetadataForImage(img.src)),
-    ...missingColor.map((img) => getColorStatsForImage(img.src))
-  ]).then(() => {
-    if (hydrationToken !== listHydrationToken || colorToken !== listColorHydrationToken) return;
-    if (token !== listRenderToken || overlayClosing) return;
-    renderList(images, selectedImageSrc, false);
-  }).catch(() => { /* Individual requests already supply fallback values. */ });
+  startListHydration(images, visibleItems);
+}
+
+// Metadata for a row that is settled: cached values, or the empty placeholder
+// for a recent failure. null means "still unknown" (row shows loading...).
+function getKnownListMetadata(key) {
+  if (imageMetaCache.has(key)) return imageMetaCache.get(key);
+  if (listMetaFailures.has(key)) return EMPTY_LIST_META;
+  return null;
+}
+
+// Requests metadata for every unknown image: rows on screen first (in list
+// order), then filtered-out images and hidden variants. Each answer updates
+// its own row at once; re-sorting and filter counts follow at most every
+// LIST_REFRESH_INTERVAL_MS.
+function startListHydration(images, visibleItems) {
+  listHydrationToken += 1;
+  listColorHydrationToken += 1;
+  const ordered = [];
+  const seen = new Set();
+  for (const img of [...visibleItems.map((item) => item.img), ...images]) {
+    const key = getListItemKeys(img).srcAbs;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    ordered.push({ img, key });
+  }
+  for (const { img, key } of ordered) {
+    if (isListMetaKnown(key)) continue;
+    getListMetadataForImage(img.src).then((listMeta) => {
+      // Not known after settling = cancelled (close/rescan): leave the row alone.
+      if (!isListMetaKnown(key)) return;
+      listRowsByKey.get(key)?.__imvAssignListMeta?.(listMeta);
+      scheduleListRefresh();
+    });
+  }
+  if (!isColorSortKey(listSortKey)) return;
+  for (const { img, key } of ordered) {
+    if (imageColorStatsCache.has(key)) continue;
+    getColorStatsForImage(img.src).then(() => {
+      if (imageColorStatsCache.has(key)) scheduleListRefresh();
+    });
+  }
+}
+
+function scheduleListRefresh() {
+  if (listRefreshTimer || !overlayRoot || overlayClosing) return;
+  listRefreshTimer = setTimeout(() => {
+    listRefreshTimer = null;
+    if (!overlayRoot || overlayClosing || !listItemsEl) return;
+    renderList(lastScannedImages, selectedImageSrc, false);
+  }, LIST_REFRESH_INTERVAL_MS);
+}
+
+function cancelListRefresh() {
+  if (listRefreshTimer) clearTimeout(listRefreshTimer);
+  listRefreshTimer = null;
+}
+
+function resetListRows() {
+  listRowsByKey.clear();
+  listRowObserver?.disconnect?.();
+}
+
+// Rows scrolling into view jump the hydration queue.
+function createListRowObserver(rootEl) {
+  if (typeof IntersectionObserver !== "function") return null;
+  try {
+    return new IntersectionObserver((entries) => {
+      for (const entry of entries) {
+        if (!entry.isIntersecting) continue;
+        const key = entry.target?.dataset?.srcAbs;
+        if (key && !isListMetaKnown(key)) metadataQueue.promote(`${key}::false`);
+      }
+    }, { root: rootEl, rootMargin: "200px 0px" });
+  } catch {
+    return null;
+  }
 }
 
 function updateSelectedRow(selectedSrc) {
@@ -2220,6 +2438,35 @@ function updateSelectedRow(selectedSrc) {
   }
 }
 
+let zipExportInFlight = false;
+
+// Sends one DOWNLOAD_IMAGES_ZIP at a time; a second request while one runs is
+// refused with a status message instead of starting another export.
+async function runZipExport(exportImages, label) {
+  if (zipExportInFlight) {
+    setStatusMessage("A ZIP export is already running.");
+    return false;
+  }
+  zipExportInFlight = true;
+  setStatusMessage(`Preparing ZIP for ${exportImages.length} ${label} image(s)...`);
+  try {
+    const result = await chrome.runtime.sendMessage({ type: "DOWNLOAD_IMAGES_ZIP", images: exportImages });
+    if (result?.error) {
+      setStatusMessage(`ZIP export failed: ${result.error}`);
+      return true;
+    }
+    setStatusMessage(
+      `ZIP download started with ${result?.started ?? 0}/${result?.total ?? exportImages.length} ${label} image(s).` +
+      ((result?.failed ?? 0) > 0 ? ` Failed: ${result.failed}.` : "")
+    );
+  } catch (e) {
+    setStatusMessage(`ZIP export failed: ${String(e)}`);
+  } finally {
+    zipExportInFlight = false;
+  }
+  return true;
+}
+
 async function downloadAllImages() {
   if (!lastScannedImages.length) {
     setStatusMessage("No images to export. Scan the page first.");
@@ -2231,24 +2478,7 @@ async function downloadAllImages() {
     return;
   }
 
-  const exportImages = visibleListImages.slice();
-  setStatusMessage(`Preparing ZIP for ${exportImages.length} visible image(s)...`);
-  try {
-    const result = await chrome.runtime.sendMessage({
-      type: "DOWNLOAD_IMAGES_ZIP",
-      images: exportImages
-    });
-    if (result?.error) {
-      setStatusMessage(`ZIP export failed: ${result.error}`);
-      return;
-    }
-    setStatusMessage(
-      `ZIP download started with ${result?.started ?? 0}/${result?.total ?? exportImages.length} visible image(s).` +
-      ((result?.failed ?? 0) > 0 ? ` Failed: ${result.failed}.` : "")
-    );
-  } catch (e) {
-    setStatusMessage(`ZIP export failed: ${String(e)}`);
-  }
+  await runZipExport(visibleListImages.slice(), "visible");
 }
 
 // --- List multi-select and bulk actions (logic in modules/selection.js) ---
@@ -2308,20 +2538,7 @@ function selectAllVisibleListRows() {
 async function downloadSelectedImages() {
   const exportImages = getSelectedListImages();
   if (!exportImages.length) return;
-  setStatusMessage(`Preparing ZIP for ${exportImages.length} selected image(s)...`);
-  try {
-    const result = await chrome.runtime.sendMessage({ type: "DOWNLOAD_IMAGES_ZIP", images: exportImages });
-    if (result?.error) {
-      setStatusMessage(`ZIP export failed: ${result.error}`);
-      return;
-    }
-    setStatusMessage(
-      `ZIP download started with ${result?.started ?? 0}/${result?.total ?? exportImages.length} selected image(s).` +
-      ((result?.failed ?? 0) > 0 ? ` Failed: ${result.failed}.` : "")
-    );
-  } catch (e) {
-    setStatusMessage(`ZIP export failed: ${String(e)}`);
-  }
+  await runZipExport(exportImages, "selected");
 }
 
 async function copySelectedUrls() {
@@ -2412,22 +2629,50 @@ async function onDetailsKvCopy(event) {
 }
 
 function scanNow(selectedSrc) {
+  if (!overlayRoot || overlayClosing || !detailsEl) return;
   activeMetadataRequestId += 1;
   listMultiSelection = { selected: new Set(), anchor: "" };
+  // A rescan starts over: drop the previous scan's queued work and retry
+  // images that failed before.
+  clearQueuedListWork();
+  listMetaFailures.clear();
+  cancelListRefresh();
+  // Rows hold their scan entry (alt, size hints), so a rescan builds fresh ones.
+  resetListRows();
   setStatusMessage("Scanning...");
   const images = collectImages();
   lastScannedImages = images;
+  sizeListMetaCache(images.length);
   selectedImageSrc = selectedSrc ? safeAbsoluteUrl(selectedSrc) : "";
   renderList(images, selectedImageSrc);
 
   if (selectedSrc) {
     const selected = findImageBySrc(images, selectedSrc);
     if (selected) {
+      if (safeAbsoluteUrl(selected.src) !== selectedImageSrc) updateSelectedRow(selected.src);
       loadAndShowMetadata(selected);
       setStatusMessage(`Found ${images.length} image(s). Showing selected image metadata.`);
       return;
     }
-    detailsEl.textContent = "Selected image was not found in the current DOM scan.";
+    // Not in the DOM scan (cross-origin frame, image removed since the click,
+    // unusual markup). The service worker can still fetch it: list it first and
+    // show its metadata, with a message that says why it was added.
+    const target = safeAbsoluteUrl(selectedSrc);
+    if (/^(https?:|data:image\/|blob:)/i.test(target)) {
+      const entry = { src: target, alt: "", width: 0, height: 0, sourceKind: "context-menu" };
+      lastScannedImages = [entry, ...images];
+      sizeListMetaCache(lastScannedImages.length);
+      renderList(lastScannedImages, target);
+      updateSelectedRow(target);
+      loadAndShowMetadata(entry);
+      setStatusMessage(hasCrossOriginFrames()
+        ? `Found ${images.length} image(s). The clicked image is likely inside a cross-origin frame the page scan cannot read; showing it on its own.`
+        : `Found ${images.length} image(s). The clicked image was not in the page scan; showing it on its own.`);
+      return;
+    }
+    detailsEl.textContent = hasCrossOriginFrames()
+      ? "The clicked image is inside a cross-origin frame that the page scan cannot read."
+      : "Selected image was not found in the current DOM scan.";
   } else {
     const firstVisible = visibleListImages[0] || null;
     if (firstVisible) {
@@ -2442,13 +2687,61 @@ function scanNow(selectedSrc) {
   setStatusMessage(`Found ${images.length} image(s). Click one to view metadata.`);
 }
 
+// Set while the close animation runs; calling it removes the overlay at once.
+let finishPendingClose = null;
+let overlayDetachObserver = null;
+
+// The overlay is a plain <div> appended to <html>; it only renders in HTML
+// documents (an SVG or XML document as documentElement would not show it).
+function canHostOverlay() {
+  const root = document.documentElement;
+  if (!root) return false;
+  const ns = root.namespaceURI;
+  if (ns && ns !== "http://www.w3.org/1999/xhtml") return false;
+  return String(root.tagName || "").toLowerCase() === "html";
+}
+
+// The page removed the overlay (SPA re-render, hydration, document.open):
+// tear everything down so keys reach the page again and the next toggle opens.
+function handleOverlayDetached() {
+  if (!overlayRoot || overlayRoot.isConnected) return false;
+  closeOverlay();
+  finishPendingClose?.();
+  return true;
+}
+
+function watchOverlayDetach() {
+  overlayDetachObserver?.disconnect?.();
+  overlayDetachObserver = null;
+  if (typeof MutationObserver !== "function" || !document.documentElement) return;
+  try {
+    overlayDetachObserver = new MutationObserver(() => {
+      if (overlayRoot && !overlayRoot.isConnected) handleOverlayDetached();
+    });
+    overlayDetachObserver.observe(document.documentElement, { childList: true });
+  } catch {
+    overlayDetachObserver = null;
+  }
+}
+// A toolbar toggle while prefs are still loading cancels the pending open.
+let imvPrefsOpenCancelled = false;
+
 function closeOverlay() {
   if (!overlayRoot || overlayClosing) return;
 
   closeFullscreenImage();
-  imvPrefsSaver?.flush();
-  metadataQueue.clear();
-  colorAnalysisQueue.clear();
+  if (imvPrefsLoaded) {
+    imvPrefsSaver?.flush();
+  } else if (imvPrefsOpenSnapshot) {
+    // Prefs still loading: remember the user's state; applyLatePrefs merges it.
+    imvPrefsCloseSnapshot = snapshotUserPrefs();
+  }
+  clearQueuedListWork();
+  cancelListRefresh();
+  if (listSearchDebounceTimer) {
+    clearTimeout(listSearchDebounceTimer);
+    listSearchDebounceTimer = null;
+  }
   // Invalidate pending work immediately, not after the closing animation.
   activeMetadataRequestId += 1;
   listRenderToken += 1;
@@ -2475,6 +2768,8 @@ function closeOverlay() {
       filterButtons.clear();
       availableFilterTypes = new Set();
       visibleListImages = [];
+      resetListRows();
+      listRowObserver = null;
       listMultiSelection = { selected: new Set(), anchor: "" };
       selectionBarEl = null;
       detailsEl = null;
@@ -2492,8 +2787,10 @@ function closeOverlay() {
   const finishOnce = () => {
     if (finalized) return;
     finalized = true;
+    if (finishPendingClose === finishOnce) finishPendingClose = null;
     finalizeClose();
   };
+  finishPendingClose = finishOnce;
 
   if (panelToRemove) {
     panelToRemove.addEventListener("transitionend", finishOnce, { once: true });
@@ -2504,9 +2801,38 @@ function closeOverlay() {
     document.removeEventListener("keydown", overlayKeyHandler, true);
     overlayKeyHandler = null;
   }
+  overlayDetachObserver?.disconnect?.();
+  overlayDetachObserver = null;
+  restorePageFocus();
+}
+
+// Page element that had focus before the overlay opened; refocused on close.
+let pageFocusBeforeOverlay = null;
+
+// Takes focus away from the page (a focused page input would otherwise eat the
+// shortcuts and receive j/k/arrow keystrokes) and puts it on the panel.
+function focusOverlayPanel() {
+  const active = document.activeElement;
+  if (active && active !== document.body && active !== document.documentElement && !overlayRoot?.contains?.(active)) {
+    pageFocusBeforeOverlay = active;
+    try { active.blur?.(); } catch { /* ignore */ }
+  }
+  if (!panelEl) return;
+  panelEl.tabIndex = -1;
+  try { panelEl.focus({ preventScroll: true }); } catch { /* ignore */ }
+}
+
+function restorePageFocus() {
+  const previous = pageFocusBeforeOverlay;
+  pageFocusBeforeOverlay = null;
+  if (!previous?.isConnected) return;
+  const active = document.activeElement;
+  if (active && active !== document.body && active !== document.documentElement && !overlayRoot?.contains?.(active)) return;
+  try { previous.focus?.({ preventScroll: true }); } catch { /* ignore */ }
 }
 
 function openOverlay(initialSelectedSrc) {
+  if (!canHostOverlay()) return;
   overlayClosing = false;
   overlayRoot = document.createElement("div");
   overlayRoot.id = "imv-overlay-root";
@@ -2610,8 +2936,15 @@ function openOverlay(initialSelectedSrc) {
   searchInputEl.setAttribute("aria-label", "Search image list");
   searchInputEl.title = globalThis.ImageMetaSearchQuery.FIELD_HELP;
   searchInputEl.addEventListener("input", () => {
-    listSearchQuery = String(searchInputEl.value || "").trim().toLowerCase();
-    renderList(lastScannedImages, selectedImageSrc);
+    // Debounced: typing a word renders once, not once per keystroke. Rendering
+    // never re-requests rows whose metadata is already known.
+    if (listSearchDebounceTimer) clearTimeout(listSearchDebounceTimer);
+    listSearchDebounceTimer = setTimeout(() => {
+      listSearchDebounceTimer = null;
+      if (!searchInputEl) return;
+      listSearchQuery = String(searchInputEl.value || "").trim().toLowerCase();
+      renderList(lastScannedImages, selectedImageSrc);
+    }, LIST_SEARCH_DEBOUNCE_MS);
   });
 
   searchModeSelectEl = document.createElement("select");
@@ -2728,6 +3061,7 @@ function openOverlay(initialSelectedSrc) {
 
   listItemsEl = document.createElement("div");
   listItemsEl.className = "imv-list-items";
+  listRowObserver = createListRowObserver(listItemsEl);
   listControls.appendChild(sortWrap);
   listControls.appendChild(searchWrap);
   listControls.appendChild(variantsToggleLabel);
@@ -2759,21 +3093,43 @@ function openOverlay(initialSelectedSrc) {
   overlayRoot.appendChild(backdrop);
   overlayRoot.appendChild(panelEl);
   document.documentElement.appendChild(overlayRoot);
+  watchOverlayDetach();
+  focusOverlayPanel();
   requestAnimationFrame(() => {
     if (overlayRoot) overlayRoot.classList.add("is-open");
   });
 
   overlayKeyHandler = (event) => {
+    if (handleOverlayDetached()) return;
+    const insideOverlay = Boolean(overlayRoot && event.target && overlayRoot.contains?.(event.target));
     const action = globalThis.ImageMetaShortcuts?.resolveShortcut?.({
       key: event.key,
       shiftKey: event.shiftKey,
       ctrlKey: event.ctrlKey,
       metaKey: event.metaKey,
       altKey: event.altKey,
-      typing: isShortcutTypingTarget(event.target)
+      // Page inputs behind the backdrop never count as typing targets.
+      typing: insideOverlay && isShortcutTypingTarget(event.target)
     });
-    if (!action) return;
-    if (runShortcutAction(action, event) !== false) {
+    // A page input behind the backdrop (focused again by the page) must not
+    // receive typing while the overlay is open.
+    const pageTyping = !insideOverlay && isShortcutTypingTarget(event.target) &&
+      !event.ctrlKey && !event.metaKey && !event.altKey;
+    if (!action) {
+      if (pageTyping) {
+        event.preventDefault();
+        event.stopPropagation();
+      }
+      return;
+    }
+    if (event.repeat && !globalThis.ImageMetaShortcuts?.isRepeatableAction?.(action)) {
+      // Held key: swallow the repeats so they neither re-run the action nor
+      // reach the page.
+      event.preventDefault();
+      event.stopPropagation();
+      return;
+    }
+    if (runShortcutAction(action, event) !== false || pageTyping) {
       event.preventDefault();
       event.stopPropagation();
     }
@@ -2793,6 +3149,14 @@ let imvPrefsPendingSrc;
 let savedTypeFilters = null;
 let listColumnWidth = imvPrefs?.DEFAULTS?.listWidth || 340;
 let savedSearchQueryText = null;
+// False while a prefs load is pending: saves wait for it, so defaults never
+// overwrite stored prefs.
+let imvPrefsLoaded = true;
+let imvPrefsSaveDeferred = false;
+// What the user-facing state looked like when the overlay opened before prefs
+// arrived; fields that differ later were changed by the user.
+let imvPrefsOpenSnapshot = null;
+let imvPrefsCloseSnapshot = null;
 
 function collectPrefs() {
   return {
@@ -2807,8 +3171,19 @@ function collectPrefs() {
   };
 }
 
+// Raw prefs as the user set them; listTypeFilters is null until the user picks
+// filters (the live set also shrinks to the types a page has).
+function snapshotUserPrefs() {
+  return { ...collectPrefs(), listTypeFilters: savedTypeFilters ? savedTypeFilters.slice() : null };
+}
+
 function schedulePrefsSave() {
-  imvPrefsSaver?.schedule(collectPrefs);
+  if (!imvPrefsSaver) return;
+  if (!imvPrefsLoaded) {
+    imvPrefsSaveDeferred = true;
+    return;
+  }
+  imvPrefsSaver.schedule(collectPrefs);
 }
 
 function rememberTypeFilters(exclusive) {
@@ -2832,6 +3207,7 @@ function applyPrefsToState(prefs) {
 
 // Loads prefs before the overlay is built so the first renderList already uses them.
 function openOverlayWithPrefs(initialSelectedSrc) {
+  if (!canHostOverlay()) return;
   if (!imvPrefsSaver) {
     openOverlay(initialSelectedSrc);
     return;
@@ -2839,6 +3215,11 @@ function openOverlayWithPrefs(initialSelectedSrc) {
   imvPrefsPendingSrc = initialSelectedSrc || imvPrefsPendingSrc;
   if (imvPrefsLoading) return;
   imvPrefsLoading = true;
+  imvPrefsOpenCancelled = false;
+  imvPrefsLoaded = false;
+  imvPrefsSaveDeferred = false;
+  imvPrefsOpenSnapshot = null;
+  imvPrefsCloseSnapshot = null;
   const loading = imvPrefs.load(imvPrefsStorage);
   const timeout = new Promise((resolve) => setTimeout(() => resolve(null), IMV_PREFS_LOAD_TIMEOUT_MS));
   Promise.race([loading, timeout])
@@ -2850,30 +3231,56 @@ function openOverlayWithPrefs(initialSelectedSrc) {
       }
       applyPrefsToState(prefs);
       imvPrefsSaver.markSaved(prefs);
+      imvPrefsLoaded = true;
     })
-    .catch(() => {})
+    .catch(() => { imvPrefsLoaded = true; })
     .finally(() => {
       imvPrefsLoading = false;
       const src = imvPrefsPendingSrc;
       imvPrefsPendingSrc = undefined;
+      if (imvPrefsOpenCancelled) {
+        imvPrefsOpenCancelled = false;
+        return;
+      }
       if (!overlayRoot) openOverlay(src);
+      if (!imvPrefsLoaded && overlayRoot) imvPrefsOpenSnapshot = snapshotUserPrefs();
     });
 }
 
 function applyLatePrefs(prefs) {
-  if (!overlayRoot || overlayClosing || !listEl) return;
-  applyPrefsToState(prefs);
+  const isOpen = Boolean(overlayRoot && !overlayClosing && listEl);
+  const baseline = imvPrefsOpenSnapshot;
+  const current = isOpen ? snapshotUserPrefs() : imvPrefsCloseSnapshot;
+  const touched = baseline && current ? imvPrefs.changedFields(baseline, current) : [];
+  const merged = touched.length ? imvPrefs.mergeLatePrefs(prefs, current, touched) : prefs;
+  imvPrefsOpenSnapshot = null;
+  imvPrefsCloseSnapshot = null;
+  imvPrefsLoaded = true;
   imvPrefsSaver.markSaved(prefs);
+  if (!isOpen) {
+    // Closed before the prefs arrived: keep what the user changed meanwhile.
+    if (touched.length) {
+      imvPrefsSaver.schedule(merged);
+      imvPrefsSaver.flush();
+    }
+    return;
+  }
+  const typedQuery = searchInputEl ? String(searchInputEl.value || "") : null;
+  applyPrefsToState(merged);
   if (sortSelectEl) sortSelectEl.value = listSortKey;
-  if (searchModeSelectEl) {
+  if (searchModeSelectEl && searchModeSelectEl.value !== listSearchMode) {
     searchModeSelectEl.value = listSearchMode;
     searchModeSelectEl.dispatchEvent(new Event("change"));
   }
-  if (searchInputEl) searchInputEl.value = savedSearchQueryText ?? listSearchQuery;
+  const queryText = savedSearchQueryText ?? listSearchQuery;
+  // Never rewrite the box while it holds what the user typed.
+  if (searchInputEl && !touched.includes("listSearchQuery") && typedQuery !== queryText) searchInputEl.value = queryText;
   savedSearchQueryText = null;
   if (showVariantsToggleEl) showVariantsToggleEl.checked = showImageVariants;
   listEl.parentElement?.style.setProperty("--imv-list-width", `${listColumnWidth}px`);
   renderList(lastScannedImages, selectedImageSrc);
+  if (touched.length || imvPrefsSaveDeferred) schedulePrefsSave();
+  imvPrefsSaveDeferred = false;
 }
 
 function setupPrefsHooks(root, body) {
@@ -3099,6 +3506,19 @@ function runShortcutAction(action, event) {
 }
 
 function toggleOverlay() {
+  handleOverlayDetached();
+  if (imvPrefsLoading && !overlayRoot) {
+    // Second click while the first open still waits for prefs: cancel it
+    // (a third click opens again).
+    imvPrefsOpenCancelled = !imvPrefsOpenCancelled;
+    return;
+  }
+  if (overlayRoot && overlayClosing) {
+    // Click during the close animation: finish the close now and reopen.
+    finishPendingClose?.();
+    openOverlayWithPrefs();
+    return;
+  }
   if (overlayRoot) {
     closeOverlay();
     return;
@@ -3108,7 +3528,17 @@ function toggleOverlay() {
 
 function openOverlayForImage(srcUrl) {
   if (!srcUrl) return;
+  handleOverlayDetached();
 
+  if (imvPrefsLoading && !overlayRoot) {
+    imvPrefsOpenCancelled = false;
+    imvPrefsPendingSrc = srcUrl;
+    return;
+  }
+  if (overlayRoot && overlayClosing) {
+    // The closing panel is about to lose detailsEl: replace it with a fresh one.
+    finishPendingClose?.();
+  }
   if (!overlayRoot) {
     openOverlayWithPrefs(srcUrl);
     return;

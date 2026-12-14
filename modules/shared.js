@@ -165,6 +165,16 @@
   function createBoundedCache(limit = 256) {
     if (!Number.isInteger(limit) || limit < 1) throw new RangeError("Invalid cache limit");
     return new class extends Map {
+      get limit() {
+        return limit;
+      }
+      // Grow or shrink the capacity (e.g. to the number of scanned images).
+      resize(nextLimit) {
+        if (!Number.isInteger(nextLimit) || nextLimit < 1) throw new RangeError("Invalid cache limit");
+        limit = nextLimit;
+        while (this.size > limit) super.delete(this.keys().next().value);
+        return this;
+      }
       get(key) {
         if (!super.has(key)) return undefined;
         const value = super.get(key);
@@ -179,6 +189,35 @@
         return this;
       }
     }();
+  }
+
+  // Keys that expire ttlMs after add(); used as a short negative cache so failed
+  // requests are not repeated on every render but are retried later.
+  function createExpiringSet(ttlMs = 60000, limit = 5000, now = () => Date.now()) {
+    const entries = new Map();
+    return {
+      add(key) {
+        entries.delete(key);
+        entries.set(key, now() + ttlMs);
+        while (entries.size > limit) entries.delete(entries.keys().next().value);
+      },
+      has(key) {
+        const expires = entries.get(key);
+        if (expires == null) return false;
+        if (expires > now()) return true;
+        entries.delete(key);
+        return false;
+      },
+      delete(key) {
+        return entries.delete(key);
+      },
+      clear() {
+        entries.clear();
+      },
+      get size() {
+        return entries.size;
+      }
+    };
   }
 
   function createTaskQueue(concurrency = 4) {
@@ -196,13 +235,33 @@
       }
     }
     return {
-      run(task, priority = false) {
+      // key (optional) lets a queued task be promoted later, e.g. when its row
+      // scrolls into view.
+      run(task, priority = false, key = undefined) {
         return new Promise((resolve, reject) => {
-          const entry = { task, resolve, reject };
+          const entry = { task, resolve, reject, priority, key };
           if (priority) pending.unshift(entry);
           else pending.push(entry);
           pump();
         });
+      },
+      // Moves a queued non-priority task to the front of the normal tasks
+      // (behind priority ones). Returns true if it was still queued.
+      promote(key) {
+        const index = pending.findIndex((entry) => entry.key === key && key !== undefined);
+        if (index < 0) return false;
+        const [entry] = pending.splice(index, 1);
+        if (entry.priority) {
+          pending.splice(index, 0, entry);
+          return true;
+        }
+        let insertAt = 0;
+        while (insertAt < pending.length && pending[insertAt].priority) insertAt += 1;
+        pending.splice(insertAt, 0, entry);
+        return true;
+      },
+      get pendingCount() {
+        return pending.length;
       },
       clear() {
         const error = new Error("Image work cancelled");
@@ -214,6 +273,7 @@
 
   globalScope.ImageMetaShared = {
     createBoundedCache,
+    createExpiringSet,
     createTaskQueue,
     getFileName,
     formatExifDate,

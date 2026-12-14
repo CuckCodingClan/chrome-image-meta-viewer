@@ -41,3 +41,12 @@ test('synchronous exceptions and rejected tasks do not strand queue',async()=>{
  await assert.rejects(queue.run(()=>Promise.reject(Error('also broken'))),/also broken/);
  assert.equal(await queue.run(()=>7),7);
 });
+test('bounded cache can be resized to the scan and expiring set forgets after its TTL',()=>{
+ const cache=createBoundedCache(2);cache.set('a',1).set('b',2);
+ cache.resize(3);cache.set('c',3);assert.equal(cache.size,3);assert.equal(cache.limit,3);
+ cache.resize(1);assert.deepEqual([...cache.keys()],['c']);
+ let now=1000;const set=globalThis.ImageMetaShared.createExpiringSet(60000,2,()=>now);
+ set.add('x');assert.equal(set.has('x'),true);now+=60001;assert.equal(set.has('x'),false);
+ set.add('a');set.add('b');set.add('c');assert.equal(set.has('a'),false);assert.equal(set.size,2);
+ set.clear();assert.equal(set.has('b'),false);
+});

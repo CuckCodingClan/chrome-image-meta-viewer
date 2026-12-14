@@ -68,7 +68,7 @@ test('content metadata hydration is deduplicated and limited to four requests',a
  assert.equal(calls,10);assert.equal(peak,4);
  assert.equal(run('imageMetaCache.size'),10);
 });
-test('transient metadata failure is retried rather than cached permanently',async()=>{
+test('transient metadata failure is negatively cached for a short TTL, then retried',async()=>{
  let calls=0;
  const run=setup({chrome:{runtime:{onMessage:{addListener(){}},sendMessage:async()=>{
   if(++calls===1)throw Error('temporary');
@@ -76,6 +76,9 @@ test('transient metadata failure is retried rather than cached permanently',asyn
  }}}});
  await run(`getListMetadataForImage('https://example.test/retry.png')`);
  assert.equal(run('imageMetaCache.size'),0);
+ await run(`getListMetadataForImage('https://example.test/retry.png')`);
+ assert.equal(calls,1,'a failure is not refetched within the TTL');
+ run(`{const realNow=Date.now;Date.now=()=>realNow()+LIST_META_FAILURE_TTL_MS+1000;}`);
  const meta=await run(`getListMetadataForImage('https://example.test/retry.png')`);
  assert.equal(calls,2);assert.equal(meta.width,90);
 });
@@ -181,4 +184,19 @@ test('list card hides the date line when metadata has no date',()=>{
  assert.equal(dateEl.style.display,'');
  assert.equal(dateEl.textContent,'2024-05-01');
  assert.equal(run('__row.children[1].children[1].textContent'),'3000 x 2000 (3:2)');
+});
+
+test('extension-less, blob and failed rows stay listed unless proven non-image (R2)',()=>{
+ const run=setup();
+ const keep=(src,listMeta)=>run(`(()=>{const listMeta=${JSON.stringify(listMeta)};return shouldKeepListItem({img:{src:${JSON.stringify(src)},sourceKind:'img'},listMeta,normalizedType:normalizeListType(listMeta.fileType,${JSON.stringify(src)})})})()`);
+ const empty={date:'',copyright:'',fileType:'',width:0,height:0,fileSize:0};
+ for(const src of ['https://site.test/_next/image?url=%2Fhero.jpg&w=1920&q=75','https://images.unsplash.com/photo-1500530855697?ixlib=rb-4.0.3&w=1080','https://i.pravatar.cc/300','blob:https://site.test/6f1c2d7e-0000-4000-8000-000000000000'])
+  assert.equal(keep(src,empty),true,src);
+ // Image magic detected despite a wrong content type: kept.
+ assert.equal(keep('https://i.pravatar.cc/300',{...empty,fileType:'png'}),true);
+ assert.equal(keep('https://i.pravatar.cc/300',{...empty,fileType:'image/jpeg'}),true);
+ // Proven non-image: content type not image and no parsed format.
+ assert.equal(keep('https://site.test/page',{...empty,fileType:'text/html'}),false);
+ // Image-like URL with a misleading content type stays.
+ assert.equal(keep('https://site.test/a.jpg',{...empty,fileType:'application/octet-stream'}),true);
 });

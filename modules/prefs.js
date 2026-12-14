@@ -133,6 +133,24 @@
     };
   }
 
+  // Field names whose value differs between two raw prefs snapshots (compared
+  // as given, not normalized: null means "not chosen by the user").
+  function changedFields(before, after) {
+    const a = before && typeof before === "object" ? before : {};
+    const b = after && typeof after === "object" ? after : {};
+    return Object.keys(DEFAULTS).filter((key) => JSON.stringify(a[key] ?? null) !== JSON.stringify(b[key] ?? null));
+  }
+
+  // Prefs that arrive after the overlay opened: stored values win, except for
+  // fields the user already changed in the meantime.
+  function mergeLatePrefs(loaded, current, touchedFields) {
+    const merged = { ...normalize(loaded) };
+    for (const key of touchedFields || []) {
+      if (current && current[key] != null) merged[key] = current[key];
+    }
+    return normalize(merged);
+  }
+
   globalScope.ImageMetaPrefs = {
     PREFS_KEY,
     DEFAULTS,
@@ -146,6 +164,8 @@
     clampListWidth,
     normalize,
     nextTypeFilters,
+    changedFields,
+    mergeLatePrefs,
     load,
     save,
     createDebouncedSaver
