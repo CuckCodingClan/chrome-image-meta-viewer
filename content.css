@@ -227,6 +227,14 @@
 .imv-variant-note { color: var(--imv-color-primary); }
 .imv-detail-layout { display: flex; flex-direction: column; height: 100%; min-height: 0; }
 .imv-meta-scroll { flex: 1; min-height: 0; overflow: auto; }
+/* The list controls, selection bar and action row reserve the same (transparent)
+   scrollbar gutter as .imv-list-items, so cards line up with the controls' edges. */
+.imv-list-controls,
+.imv-selection-bar,
+.imv-list-action-row { overflow: hidden; }
+.imv-list-controls,
+.imv-selection-bar,
+.imv-list-action-row,
 .imv-list-items,
 .imv-preview-side,
 .imv-meta-scroll {
@@ -236,6 +244,9 @@
   scrollbar-color: var(--imv-color-border-soft) transparent;
 }
 
+.imv-list-controls::-webkit-scrollbar,
+.imv-selection-bar::-webkit-scrollbar,
+.imv-list-action-row::-webkit-scrollbar,
 .imv-list-items::-webkit-scrollbar,
 .imv-preview-side::-webkit-scrollbar,
 .imv-meta-scroll::-webkit-scrollbar {
