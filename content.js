@@ -368,12 +368,39 @@ function compareFileNames(aName, bName) {
   return aName.localeCompare(bName, undefined, FILE_NAME_COMPARE_OPTIONS);
 }
 
+const COMMON_ASPECT_RATIOS = [
+  [1, 1], [5, 4], [4, 3], [3, 2], [16, 10], [16, 9], [2, 1], [21, 9], [3, 1], [4, 1]
+];
+
+function greatestCommonDivisor(a, b) {
+  let x = Math.abs(a);
+  let y = Math.abs(b);
+  while (y) [x, y] = [y, x % y];
+  return x;
+}
+
+// Landscape-first ratio text: common ratios within 1% ("3:2", portrait "2:3"),
+// else the gcd-reduced "W:H" when both terms are <= 50, else "2.37:1" / "1:2.37".
 function formatAspectRatio(width, height) {
-  const ratio = getAspectRatioValue(width, height);
-  if (!ratio) return "";
-  const roundedRatio = Math.round(ratio * 100) / 100;
-  const ratioText = roundedRatio.toFixed(2).replace(/\.?0+$/, "").replace(".", ",");
-  return `1:${ratioText}`;
+  const w = toPositiveNumber(width);
+  const h = toPositiveNumber(height);
+  if (!w || !h) return "";
+  const portrait = h > w;
+  const ratio = Math.max(w, h) / Math.min(w, h);
+  let best = null;
+  for (const [a, b] of COMMON_ASPECT_RATIOS) {
+    const error = Math.abs(ratio / (a / b) - 1);
+    if (error <= 0.01 && (!best || error < best.error)) best = { a, b, error };
+  }
+  if (best) return portrait ? `${best.b}:${best.a}` : `${best.a}:${best.b}`;
+  if (Number.isInteger(w) && Number.isInteger(h)) {
+    const divisor = greatestCommonDivisor(w, h);
+    const rw = w / divisor;
+    const rh = h / divisor;
+    if (rw <= 50 && rh <= 50) return `${rw}:${rh}`;
+  }
+  const decimal = ratio.toFixed(2).replace(/\.?0+$/, "");
+  return portrait ? `1:${decimal}` : `${decimal}:1`;
 }
 
 function formatFileSize(bytes) {

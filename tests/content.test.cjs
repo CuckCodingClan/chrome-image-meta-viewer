@@ -139,3 +139,32 @@ test('hot-detail response cache honors no-store and no-cache',async()=>{
  await run(`requestImageMetadata({url:'https://example.test/private.jpg',includeDataUrl:true})`);
  assert.equal(calls,2);assert.equal(run('detailMetadataCache.size'),0);
 });
+
+test('aspect ratio is formatted landscape-first with common ratios, gcd terms or decimals',()=>{
+ const run=setup();
+ const fmt=(w,h)=>run(`formatAspectRatio(${w},${h})`);
+ assert.equal(fmt(2400,600),'4:1');
+ assert.equal(fmt(600,2400),'1:4');
+ assert.equal(fmt(3000,2000),'3:2');
+ assert.equal(fmt(2000,3000),'2:3');
+ assert.equal(fmt(1920,1080),'16:9');
+ assert.equal(fmt(1080,1920),'9:16');
+ assert.equal(fmt(1366,768),'16:9');
+ assert.equal(fmt(1920,1200),'16:10');
+ assert.equal(fmt(2520,1080),'21:9');
+ assert.equal(fmt(2560,1080),'2.37:1'); // 64:27 is 1.6% off 21:9
+ assert.equal(fmt(1280,1024),'5:4');
+ assert.equal(fmt(1024,768),'4:3');
+ assert.equal(fmt(500,500),'1:1');
+ assert.equal(fmt(1001,1000),'1:1');
+ assert.equal(fmt(1000,500),'2:1');
+ assert.equal(fmt(900,300),'3:1');
+ assert.equal(fmt(700,500),'7:5');
+ assert.equal(fmt(500,700),'5:7');
+ assert.equal(fmt(1000,523),'1.91:1');
+ assert.equal(fmt(523,1000),'1:1.91');
+ assert.equal(fmt(1900,1000),'19:10');
+ assert.equal(fmt(1901,1000),'1.9:1');
+ assert.equal(fmt(0,100),'');
+ assert.equal(fmt(100,''),'');
+});
