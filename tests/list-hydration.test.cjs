@@ -67,3 +67,56 @@ test('rescan clears queued hydration and retries earlier failures (R22/R7)', asy
   // only until the next rescan. The new scan queues all 12 again (4 start now).
   assert.equal(calls, 8);
 });
+
+const rowText = (run, src) => run(`listRowsByKey.get(${JSON.stringify(src)})?.textContent || ''`);
+
+test('each row updates as soon as its own metadata arrives, not after the slowest (R6/P2)', async () => {
+  const images = [img(0), img(1), img(2)];
+  const resolvers = {};
+  const { run } = loadContent({ images, sendMessage: (msg) => new Promise((r) => { if (msg.listOnly) resolvers[msg.url] = () => r(okMeta(msg)); }) });
+  run('openOverlay()');
+  await tick(5);
+  assert.match(rowText(run, images[0].src), /loading/);
+  resolvers[images[0].src]();
+  await tick(5);
+  assert.match(rowText(run, images[0].src), /100 x 50/, 'row 0 filled while row 1 is still pending');
+  assert.match(rowText(run, images[1].src), /loading/, 'pending rows keep loading..., not Unknown');
+});
+
+test('re-sort/re-filter during hydration is coalesced to one refresh per ~250 ms (P2)', async () => {
+  const images = Array.from({ length: 4 }, (_, i) => img(i));
+  const { run } = loadContent({ images, sendMessage: async (msg) => okMeta(msg) });
+  run('var __renders=0; const __orig=renderList; renderList=(...a)=>{__renders++; return __orig(...a)}');
+  run('openOverlay()');
+  await tick(60);
+  assert.equal(run('__renders'), 1, 'initial render only; refresh still pending');
+  await tick(260);
+  assert.equal(run('__renders'), 2, 'one coalesced refresh for 4 resolved rows');
+});
+
+test('rows on screen are requested before filtered-out images (P2)', async () => {
+  const order = [];
+  const images = [img('a', ''), img('b'), img('c'), img('d'), img('e'), img('f')];
+  // Only the filtered/visible rows (search "e") should go first.
+  const { run } = loadContent({ images, sendMessage: (msg) => { order.push(msg.url); return new Promise(() => {}); } });
+  run(`listSearchMode='filename'; listSearchQuery='img-e'`);
+  run('openOverlay()');
+  await tick(10);
+  assert.equal(order[0], images[4].src);
+});
+
+test('task queue promotes a queued row behind priority work (P2)', async () => {
+  const { context } = loadContent();
+  const q = context.ImageMetaShared.createTaskQueue(1);
+  const started = [];
+  let release;
+  q.run(() => new Promise((r) => { release = r; started.push('busy'); }));
+  for (const k of ['a', 'b', 'c']) q.run(async () => started.push(k), false, k);
+  q.run(async () => started.push('detail'), true, 'detail');
+  await tick(1);
+  assert.equal(q.promote('c'), true);
+  assert.equal(q.promote('missing'), false);
+  release();
+  await tick(5);
+  assert.deepEqual(started, ['busy', 'detail', 'c', 'a', 'b']);
+});

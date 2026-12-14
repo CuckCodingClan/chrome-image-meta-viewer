@@ -48,6 +48,12 @@ const LIST_META_CACHE_MAX = 5000;
 const LIST_META_FAILURE_TTL_MS = 60000;
 const LIST_SEARCH_DEBOUNCE_MS = 120;
 let listSearchDebounceTimer = null;
+// While rows hydrate, re-sort / re-filter at most this often.
+const LIST_REFRESH_INTERVAL_MS = 250;
+let listRefreshTimer = null;
+// Row elements by canonical src, reused across renders and rescans.
+const listRowsByKey = new Map();
+let listRowObserver = null;
 const imageMetaCache = globalThis.ImageMetaShared.createBoundedCache(LIST_META_CACHE_MIN);
 const imageMetaInflight = new Map();
 const listMetaFailures = globalThis.ImageMetaShared.createExpiringSet(LIST_META_FAILURE_TTL_MS, LIST_META_CACHE_MAX);
@@ -82,7 +88,7 @@ function requestImageMetadata(message, priority = false) {
   const request = metadataQueue.run(() => {
     state.started = true;
     return chrome.runtime.sendMessage(message);
-  }, priority).then((meta) => {
+  }, priority, inflightKey).then((meta) => {
     if (message.includeDataUrl && meta?.fetchInfo?.ok === true && !meta.error &&
         !/(?:^|,)\s*(?:no-store|no-cache)\b/i.test(String(meta.headers?.["cache-control"] || ""))) {
       const bytes = JSON.stringify(meta).length * 2;
@@ -2075,10 +2081,15 @@ function createImageRow(img, isSelected, preloadedListMeta = null, variantCount 
   };
 
   row.__imvAssignListMeta = assignListMeta;
+  row.__imvVariantEl = variantEl;
   if (preloadedListMeta) {
     assignListMeta(preloadedListMeta);
   } else {
-    getListMetadataForImage(img.src).then(assignListMeta);
+    const key = row.dataset.srcAbs;
+    getListMetadataForImage(img.src).then((listMeta) => {
+      // A cancelled request (close/rescan) leaves the row on "loading...".
+      if (isListMetaKnown(key)) assignListMeta(listMeta);
+    });
   }
 
   return row;
@@ -2114,9 +2125,6 @@ function renderList(images, selectedSrc, hydrate = true) {
   const visibleItems = visibleState.items;
   const selectedRowSrc = visibleState.selectedRowSrc;
   visibleListImages = visibleItems.map((x) => x.img);
-  const existingRows = new Map(Array.from(listItemsEl.children)
-    .filter((row) => row.dataset.srcAbs)
-    .map((row) => [row.dataset.srcAbs, row]));
   const fragment = document.createDocumentFragment();
   if (!visibleItems.length) {
     visibleListImages = [];
@@ -2130,10 +2138,19 @@ function renderList(images, selectedSrc, hydrate = true) {
   for (const item of visibleItems) {
     const src = safeAbsoluteUrl(item.img.src);
     const isSelected = Boolean(selectedRowSrc && src === selectedRowSrc);
-    const row = existingRows.get(src) || createImageRow(item.img, isSelected, item.listMeta, item.variantCount || 1);
+    // Unknown rows get null and keep "loading..." until their own request
+    // resolves; known rows (cached or recently failed) show their values.
+    const knownMeta = getKnownListMetadata(src);
+    let row = listRowsByKey.get(src);
+    if (!row) {
+      row = createImageRow(item.img, isSelected, knownMeta, item.variantCount || 1);
+      listRowsByKey.set(src, row);
+      listRowObserver?.observe?.(row);
+    } else if (knownMeta) {
+      row.__imvAssignListMeta?.(knownMeta);
+    }
     row.classList.toggle("imv-item-selected", isSelected);
-    row.__imvAssignListMeta?.(item.listMeta);
-    const variant = row.querySelector(".imv-variant-note");
+    const variant = row.__imvVariantEl || row.querySelector(".imv-variant-note");
     const variantCount = item.variantCount || 1;
     variant.textContent = variantCount > 1 ? `${variantCount} variants grouped` : "";
     variant.style.display = variantCount > 1 ? "" : "none";
@@ -2143,22 +2160,83 @@ function renderList(images, selectedSrc, hydrate = true) {
   listItemsEl.replaceChildren(fragment);
   syncListSelectionUi();
   if (!hydrate) return;
-  const hydrationToken = ++listHydrationToken;
-  const colorToken = ++listColorHydrationToken;
-  // Only unknown rows are requested: cached metadata and recent failures are
-  // reused, and rows already in flight are awaited instead of re-requested.
-  const missing = images.filter((img) => !isListMetaKnown(safeAbsoluteUrl(img.src)));
-  const missingColor = isColorSortKey(listSortKey)
-    ? images.filter((img) => !imageColorStatsCache.has(safeAbsoluteUrl(img.src))) : [];
-  if (!missing.length && !missingColor.length) return;
-  Promise.all([
-    ...missing.map((img) => getListMetadataForImage(img.src)),
-    ...missingColor.map((img) => getColorStatsForImage(img.src))
-  ]).then(() => {
-    if (hydrationToken !== listHydrationToken || colorToken !== listColorHydrationToken) return;
-    if (token !== listRenderToken || overlayClosing) return;
-    renderList(images, selectedImageSrc, false);
-  }).catch(() => { /* Individual requests already supply fallback values. */ });
+  startListHydration(images, visibleItems);
+}
+
+// Metadata for a row that is settled: cached values, or the empty placeholder
+// for a recent failure. null means "still unknown" (row shows loading...).
+function getKnownListMetadata(key) {
+  if (imageMetaCache.has(key)) return imageMetaCache.get(key);
+  if (listMetaFailures.has(key)) return EMPTY_LIST_META;
+  return null;
+}
+
+// Requests metadata for every unknown image: rows on screen first (in list
+// order), then filtered-out images and hidden variants. Each answer updates
+// its own row at once; re-sorting and filter counts follow at most every
+// LIST_REFRESH_INTERVAL_MS.
+function startListHydration(images, visibleItems) {
+  listHydrationToken += 1;
+  listColorHydrationToken += 1;
+  const ordered = [];
+  const seen = new Set();
+  for (const img of [...visibleItems.map((item) => item.img), ...images]) {
+    const key = safeAbsoluteUrl(img.src);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    ordered.push({ img, key });
+  }
+  for (const { img, key } of ordered) {
+    if (isListMetaKnown(key)) continue;
+    getListMetadataForImage(img.src).then((listMeta) => {
+      // Not known after settling = cancelled (close/rescan): leave the row alone.
+      if (!isListMetaKnown(key)) return;
+      listRowsByKey.get(key)?.__imvAssignListMeta?.(listMeta);
+      scheduleListRefresh();
+    });
+  }
+  if (!isColorSortKey(listSortKey)) return;
+  for (const { img, key } of ordered) {
+    if (imageColorStatsCache.has(key)) continue;
+    getColorStatsForImage(img.src).then(() => {
+      if (imageColorStatsCache.has(key)) scheduleListRefresh();
+    });
+  }
+}
+
+function scheduleListRefresh() {
+  if (listRefreshTimer || !overlayRoot || overlayClosing) return;
+  listRefreshTimer = setTimeout(() => {
+    listRefreshTimer = null;
+    if (!overlayRoot || overlayClosing || !listItemsEl) return;
+    renderList(lastScannedImages, selectedImageSrc, false);
+  }, LIST_REFRESH_INTERVAL_MS);
+}
+
+function cancelListRefresh() {
+  if (listRefreshTimer) clearTimeout(listRefreshTimer);
+  listRefreshTimer = null;
+}
+
+function resetListRows() {
+  listRowsByKey.clear();
+  listRowObserver?.disconnect?.();
+}
+
+// Rows scrolling into view jump the hydration queue.
+function createListRowObserver(rootEl) {
+  if (typeof IntersectionObserver !== "function") return null;
+  try {
+    return new IntersectionObserver((entries) => {
+      for (const entry of entries) {
+        if (!entry.isIntersecting) continue;
+        const key = entry.target?.dataset?.srcAbs;
+        if (key && !isListMetaKnown(key)) metadataQueue.promote(`${key}::false`);
+      }
+    }, { root: rootEl, rootMargin: "200px 0px" });
+  } catch {
+    return null;
+  }
 }
 
 function updateSelectedRow(selectedSrc) {
@@ -2386,6 +2464,9 @@ function scanNow(selectedSrc) {
   // images that failed before.
   clearQueuedListWork();
   listMetaFailures.clear();
+  cancelListRefresh();
+  // Rows hold their scan entry (alt, size hints), so a rescan builds fresh ones.
+  resetListRows();
   setStatusMessage("Scanning...");
   const images = collectImages();
   lastScannedImages = images;
@@ -2421,6 +2502,7 @@ function closeOverlay() {
   closeFullscreenImage();
   imvPrefsSaver?.flush();
   clearQueuedListWork();
+  cancelListRefresh();
   if (listSearchDebounceTimer) {
     clearTimeout(listSearchDebounceTimer);
     listSearchDebounceTimer = null;
@@ -2450,6 +2532,8 @@ function closeOverlay() {
       filterButtons.clear();
       availableFilterTypes = new Set();
       visibleListImages = [];
+      resetListRows();
+      listRowObserver = null;
       listMultiSelection = { selected: new Set(), anchor: "" };
       selectionBarEl = null;
       detailsEl = null;
@@ -2710,6 +2794,7 @@ function openOverlay(initialSelectedSrc) {
 
   listItemsEl = document.createElement("div");
   listItemsEl.className = "imv-list-items";
+  listRowObserver = createListRowObserver(listItemsEl);
   listControls.appendChild(sortWrap);
   listControls.appendChild(searchWrap);
   listControls.appendChild(variantsToggleLabel);

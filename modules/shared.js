@@ -235,13 +235,33 @@
       }
     }
     return {
-      run(task, priority = false) {
+      // key (optional) lets a queued task be promoted later, e.g. when its row
+      // scrolls into view.
+      run(task, priority = false, key = undefined) {
         return new Promise((resolve, reject) => {
-          const entry = { task, resolve, reject };
+          const entry = { task, resolve, reject, priority, key };
           if (priority) pending.unshift(entry);
           else pending.push(entry);
           pump();
         });
+      },
+      // Moves a queued non-priority task to the front of the normal tasks
+      // (behind priority ones). Returns true if it was still queued.
+      promote(key) {
+        const index = pending.findIndex((entry) => entry.key === key && key !== undefined);
+        if (index < 0) return false;
+        const [entry] = pending.splice(index, 1);
+        if (entry.priority) {
+          pending.splice(index, 0, entry);
+          return true;
+        }
+        let insertAt = 0;
+        while (insertAt < pending.length && pending[insertAt].priority) insertAt += 1;
+        pending.splice(insertAt, 0, entry);
+        return true;
+      },
+      get pendingCount() {
+        return pending.length;
       },
       clear() {
         const error = new Error("Image work cancelled");
