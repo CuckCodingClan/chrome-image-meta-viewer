@@ -1,5 +1,6 @@
 import { extractExif } from "./modules/exif.js";
 import { parseImageInfo } from "./modules/image-parsers/index.js";
+import { assessPrefix, prepareListPrefix } from "./modules/prefix-rules.js";
 
 const IMAGE_MENU_ID = "imv-open-image-metadata";
 const ZIP_PREFIX = "image-metadata-viewer";
@@ -120,6 +121,134 @@ async function fetchBytes(url, exportRemaining = Infinity) {
     clearTimeout(timer);
     reader?.releaseLock();
   }
+}
+
+// List rows only need header metadata. Ask for the first 64 KiB with a Range request;
+// servers without Range support answer 200 and the stream is cancelled once the
+// per-format rule (modules/prefix-rules.js) says the header is complete. Formats whose
+// metadata may sit anywhere (TIFF, WebP with EXIF/XMP, unknown) fall back to a full fetch.
+const LIST_PREFIX_BYTES = 64 * 1024;
+const MAX_FETCH_BYTES = 64 * 1024 * 1024;
+
+function parseContentRange(value) {
+  const m = /^bytes\s+(\d+)-(\d+)\/(\d+|\*)\s*$/i.exec(String(value || ""));
+  if (!m) return null;
+  return { start: Number(m[1]), end: Number(m[2]), total: m[3] === "*" ? null : Number(m[3]) };
+}
+
+class GrowBuffer {
+  constructor(capacity = LIST_PREFIX_BYTES) { this.bytes = new Uint8Array(capacity); this.size = 0; }
+  push(chunk) {
+    const needed = this.size + chunk.byteLength;
+    if (needed > MAX_FETCH_BYTES) throw new Error("Image exceeds the 64 MiB fetch limit.");
+    if (needed > this.bytes.length) {
+      const next = new Uint8Array(Math.min(MAX_FETCH_BYTES, Math.max(needed, this.bytes.length * 2)));
+      next.set(this.bytes.subarray(0, this.size));
+      this.bytes = next;
+    }
+    this.bytes.set(chunk, this.size);
+    this.size = needed;
+  }
+  view() { return this.bytes.subarray(0, this.size); }
+}
+
+// Reads `reader` into `out` until assessPrefix says "done" (returns false: stream not
+// finished) or the stream ends (returns true). `stopAt` bounds a ranged body.
+async function readUntilEnough(reader, out, stopAt = Infinity) {
+  let need = 12;
+  let wantsFull = false;
+  for (;;) {
+    const { value, done } = await reader.read();
+    if (done) return true;
+    out.push(value);
+    if (out.size >= stopAt) return false;
+    if (!wantsFull && out.size >= need) {
+      const verdict = assessPrefix(out.view());
+      if (verdict.state === "done") return false;
+      if (verdict.state === "full") wantsFull = true;
+      else need = verdict.need;
+    }
+  }
+}
+
+function isIdentityEncoding(res) {
+  const enc = String(res.headers.get("content-encoding") || "").trim().toLowerCase();
+  return !enc || enc === "identity";
+}
+
+// Returns { res, buf, complete, total, partial }. `buf` holds at least the header bytes
+// the parsers read for list metadata; `complete` means it is the whole body.
+async function fetchListPrefix(url) {
+  const parsed = new URL(url);
+  if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
+    const { res, buf } = await fetchBytes(url);
+    return { res, buf, complete: true, total: null, partial: false };
+  }
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 30000);
+  const readers = [];
+  const open = async (range) => {
+    const res = await fetch(url, { signal: controller.signal, headers: { Range: range } });
+    const reader = res.body ? res.body.getReader() : null;
+    if (reader) readers.push(reader);
+    return { res, reader };
+  };
+  try {
+    const out = new GrowBuffer();
+    const first = await open(`bytes=0-${LIST_PREFIX_BYTES - 1}`);
+    const res = first.res;
+    const range = res.status === 206 ? parseContentRange(res.headers.get("content-range")) : null;
+
+    if (res.status === 200 || (res.ok && res.status !== 206)) {
+      // No Range support: stream and stop as soon as the header is complete.
+      if (Number(res.headers.get("content-length")) > MAX_FETCH_BYTES) {
+        throw new Error("Image exceeds the 64 MiB fetch limit.");
+      }
+      const complete = first.reader ? await readUntilEnough(first.reader, out) : true;
+      return { res, buf: prepareListPrefix(out.view()), complete, total: null, partial: !complete };
+    }
+    if (!res.ok) return { res, buf: new ArrayBuffer(0), complete: true, total: null, partial: false };
+    if (!range || range.start !== 0 || !isIdentityEncoding(res) || !first.reader) {
+      return { ...(await fetchFullForList(url)), partial: false };
+    }
+
+    const total = range.total;
+    await readUntilEnough(first.reader, out, range.end + 1);
+    let complete = false;
+    for (let round = 0; ; round += 1) {
+      if (total != null && out.size >= total) { complete = true; break; }
+      const verdict = assessPrefix(out.view());
+      if (verdict.state === "done") break;
+      if (verdict.state === "full" || round > 64 || total == null) {
+        return { ...(await fetchFullForList(url)), partial: false };
+      }
+      // Grow the window to the bytes the declared segment/chunk/box lengths require.
+      const end = Math.min(Math.max(verdict.need, out.size + LIST_PREFIX_BYTES), total) - 1;
+      if (end + 1 > MAX_FETCH_BYTES) throw new Error("Image exceeds the 64 MiB fetch limit.");
+      const next = await open(`bytes=${out.size}-${end}`);
+      const nextRange = parseContentRange(next.res.headers.get("content-range"));
+      if (next.res.status !== 206 || !nextRange || nextRange.start !== out.size ||
+          nextRange.total !== total || !next.reader) {
+        return { ...(await fetchFullForList(url)), partial: false };
+      }
+      await readUntilEnough(next.reader, out, nextRange.end + 1);
+    }
+    return { res, buf: prepareListPrefix(out.view()), complete, total, partial: !complete };
+  } catch (error) {
+    controller.abort();
+    throw error;
+  } finally {
+    clearTimeout(timer);
+    for (const reader of readers) {
+      await reader.cancel().catch(() => {});
+      try { reader.releaseLock(); } catch { /* already released */ }
+    }
+  }
+}
+
+async function fetchFullForList(url) {
+  const { res, buf } = await fetchBytes(url);
+  return { res, buf, complete: true, total: null };
 }
 
 // Native toBase64 (Chrome 140+) when present; otherwise btoa per 48 KiB chunk. The chunk
@@ -413,35 +542,72 @@ async function loadMetadata(url) {
     buf: buf.byteLength <= MAX_INLINE_IMAGE_BYTES ? buf : null, contentType: String(fetchInfo.contentType).toLowerCase(),
     cacheable: res.ok && !exif?._error && !/(?:no-store|no-cache)/i.test(headers['cache-control'] || '') };
 }
-async function getMetadata(url, includeDataUrl, sender) {
+async function loadListMetadata(url) {
+  const { res, buf, complete, total, partial } = await fetchListPrefix(url);
+  const headers = headersToObject(res.headers);
+  // A 206 Content-Length is the prefix length; the file size comes from Content-Range.
+  const size = total ?? (res.status === 206 ? null : headers['content-length']);
+  const fetchInfo = {
+    ok: res.ok, status: res.status,
+    contentType: headers['content-type'] || '',
+    contentLength: size != null && size !== '' ? String(size) : (complete ? String(buf.byteLength) : ''),
+    lastModified: headers['last-modified'] || '',
+    listOnly: true, partial: Boolean(partial)
+  };
+  const exif = await parseExifFromArrayBuffer(buf);
+  const imageInfo = parseImageInfo(buf, fetchInfo.contentType);
+  return { json: JSON.stringify({ url, headers, fetchInfo, exif, imageInfo }), buf: null,
+    contentType: String(fetchInfo.contentType).toLowerCase(),
+    cacheable: res.ok && !exif?._error && !/(?:no-store|no-cache)/i.test(headers['cache-control'] || '') };
+}
+function metadataScopeKey(url, sender) {
   const scope = JSON.stringify([sender?.tab?.id ?? null, sender?.documentId ?? sender?.origin ?? sender?.url ?? '']);
   // Do not retain giant data-URL keys (or their corresponding pending requests).
-  const key = typeof url === 'string' && url.length <= 16384 ? `${scope}:${url}` : null;
+  return typeof url === 'string' && url.length <= 16384 ? `${scope}:${url}` : null;
+}
+function getFreshEntry(key) {
   let entry = key && metadataCache.get(key);
   if (entry && entry.expires <= Date.now()) { removeMetadataEntry(key); entry = null; }
-  if (entry) {
-    metadataCache.delete(key); metadataCache.set(key, entry);
-  } else {
-    let pending = key && metadataInflight.get(key);
-    if (!pending) {
-      pending = loadMetadata(url).then(result => {
-        const size = (key?.length || 0) * 2 + result.json.length * 2 + (result.buf?.byteLength || 0);
-        const value = { ...result, size, expires: Date.now() + METADATA_CACHE_TTL, dataUrl: '' };
-        if (key && result.cacheable && size <= METADATA_CACHE_BYTES) {
-          removeMetadataEntry(key);
-          metadataCache.set(key, value); metadataCacheBytes += size; trimMetadataCache();
-        }
-        return value;
-      });
-      if (key && metadataInflight.size < 32) {
-        metadataInflight.set(key, pending);
-        // Attach cleanup on both outcomes without leaving a rejected finally promise.
-        const cleanup = () => { if (metadataInflight.get(key) === pending) metadataInflight.delete(key); };
-        pending.then(cleanup, cleanup);
+  if (entry) { metadataCache.delete(key); metadataCache.set(key, entry); }
+  return entry || null;
+}
+async function loadCached(key, loader) {
+  const hit = getFreshEntry(key);
+  if (hit) return hit;
+  let pending = key && metadataInflight.get(key);
+  if (!pending) {
+    pending = loader().then(result => {
+      const size = (key?.length || 0) * 2 + result.json.length * 2 + (result.buf?.byteLength || 0);
+      const value = { ...result, size, expires: Date.now() + METADATA_CACHE_TTL, dataUrl: '' };
+      if (key && result.cacheable && size <= METADATA_CACHE_BYTES) {
+        removeMetadataEntry(key);
+        metadataCache.set(key, value); metadataCacheBytes += size; trimMetadataCache();
       }
+      return value;
+    });
+    if (key && metadataInflight.size < 32) {
+      metadataInflight.set(key, pending);
+      // Attach cleanup on both outcomes without leaving a rejected finally promise.
+      const cleanup = () => { if (metadataInflight.get(key) === pending) metadataInflight.delete(key); };
+      pending.then(cleanup, cleanup);
     }
-    entry = await pending;
   }
+  return pending;
+}
+// List-only requests use a prefix fetch cached under its own "list:" key, so a prefix
+// result never stands in for a full one. A full result (cached or in flight) is a
+// superset and serves list requests directly.
+async function getListMetadata(url, sender) {
+  const key = metadataScopeKey(url, sender);
+  const full = key && (getFreshEntry(key) || metadataInflight.get(key));
+  const entry = full ? await full : await loadCached(key && `list:${key}`, () => loadListMetadata(url));
+  const response = JSON.parse(entry.json);
+  response.imageDataUrl = '';
+  return response;
+}
+async function getMetadata(url, includeDataUrl, sender) {
+  const key = metadataScopeKey(url, sender);
+  const entry = await loadCached(key, () => loadMetadata(url));
   const response = JSON.parse(entry.json);
   response.imageDataUrl = '';
   if (includeDataUrl && entry.buf && response.fetchInfo.ok && entry.contentType.startsWith('image/') &&
@@ -468,7 +634,10 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
       const includeDataUrl = Boolean(msg.includeDataUrl);
 
       try {
-        sendResponse(await getMetadata(url, includeDataUrl, _sender));
+        // listOnly: header-only prefix fetch for list rows (never with a data URL).
+        sendResponse(msg.listOnly && !includeDataUrl
+          ? await getListMetadata(url, _sender)
+          : await getMetadata(url, includeDataUrl, _sender));
       } catch (e) {
         sendResponse({ url, headers: {}, fetchInfo: { error: String(e) }, exif: {}, imageInfo: {}, imageDataUrl: '' });
       }
