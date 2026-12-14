@@ -210,6 +210,16 @@
 .imv-details.imv-details-loading { cursor: progress; }
 .imv-item { display: flex; gap: 8px; padding: 7px; border: 1px solid var(--imv-color-border); border-radius: 8px; margin-bottom: 8px; cursor: pointer; background: var(--imv-color-surface); }
 .imv-item-selected { border-color: var(--imv-color-primary); box-shadow: 0 0 0 2px var(--imv-color-primary-ring); }
+.imv-item-multi { background: color-mix(in srgb, var(--imv-color-primary) 12%, var(--imv-color-surface)); border-style: dashed; border-color: color-mix(in srgb, var(--imv-color-primary) 60%, var(--imv-color-border)); }
+.imv-item-multi.imv-item-selected { border-style: solid; border-color: var(--imv-color-primary); }
+.imv-list-items:focus { outline: none; }
+.imv-selection-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 8px 10px; border-top: 1px solid var(--imv-color-border-soft); background: var(--imv-color-surface-soft); font-size: 12px; }
+.imv-selection-bar[hidden] { display: none; }
+.imv-selection-count { font-weight: 600; color: var(--imv-color-text-strong); margin-right: auto; }
+.imv-selection-btn { padding: 4px 8px; font-size: 11px; }
+.imv-kv-copyable { cursor: copy; border-radius: 4px; }
+.imv-kv-copyable:hover, .imv-kv-copyable:focus-visible { background: color-mix(in srgb, var(--imv-color-primary) 10%, transparent); outline: none; }
+.imv-kv-copied { background: color-mix(in srgb, var(--imv-color-primary) 22%, transparent); }
 .imv-thumb { width: 64px; aspect-ratio: 1 / 1; object-fit: cover; border-radius: 6px; background: var(--imv-color-border-soft); flex-shrink: 0; }
 .imv-meta { font-size: 12px; overflow: hidden; }
 .imv-url { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 250px; font-weight: 600; }

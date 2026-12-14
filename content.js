@@ -606,6 +606,7 @@ function createInlineKeyValueList(entries) {
     row.appendChild(valueEl);
     list.appendChild(row);
   }
+  markCopyableKvRows(list);
   return list.childElementCount ? list : null;
 }
 
@@ -1802,6 +1803,7 @@ function renderMetadata(img, meta) {
   }
   syncFullscreenOverlay(preview.src, preview.alt, scopeCanvas);
   attachDetailWheelSwitch([previewCanvas, createdScopeCard, scopeCanvas]);
+  markCopyableKvRows(layout);
 
   previewCard.appendChild(previewContent);
   layout.appendChild(previewCard);
@@ -1965,7 +1967,11 @@ function createImageRow(img, isSelected, preloadedListMeta = null, variantCount 
   row.appendChild(thumb);
   row.appendChild(meta);
 
-  row.addEventListener("click", () => {
+  row.addEventListener("mousedown", (event) => {
+    if (event.shiftKey) event.preventDefault(); // no text selection on Shift+click ranges
+  });
+  row.addEventListener("click", (event) => {
+    if (handleListRowSelectionClick(event, img)) return;
     updateSelectedRow(img.src);
     loadAndShowMetadata(img);
   });
@@ -2056,6 +2062,7 @@ function renderList(images, selectedSrc, hydrate = true) {
   }
 
   listItemsEl.replaceChildren(fragment);
+  syncListSelectionUi();
   if (!hydrate) return;
   const hydrationToken = ++listHydrationToken;
   const colorToken = ++listColorHydrationToken;
@@ -2131,8 +2138,169 @@ async function downloadAllImages() {
   }
 }
 
+// --- List multi-select and bulk actions (logic in modules/selection.js) ---
+const listSelection = globalThis.ImageMetaSelection;
+let listMultiSelection = { selected: new Set(), anchor: "" };
+let selectionBarEl = null;
+
+function getVisibleListKeys() {
+  return visibleListImages.map((img) => safeAbsoluteUrl(img.src));
+}
+
+function getSelectedListImages() {
+  const byKey = new Map(visibleListImages.map((img) => [safeAbsoluteUrl(img.src), img]));
+  return listSelection.inOrder(listMultiSelection.selected, getVisibleListKeys()).map((key) => byKey.get(key)).filter(Boolean);
+}
+
+function clearListSelection() {
+  listMultiSelection = { selected: new Set(), anchor: "" };
+  syncListSelectionUi();
+}
+
+// Prunes rows that are no longer visible, then refreshes row highlight and bar.
+function syncListSelectionUi() {
+  listMultiSelection.selected = listSelection.prune(listMultiSelection.selected, getVisibleListKeys());
+  const selected = listMultiSelection.selected;
+  if (listItemsEl) {
+    for (const row of listItemsEl.querySelectorAll(".imv-item")) {
+      row.classList.toggle("imv-item-multi", selected.has(row.dataset.srcAbs));
+    }
+  }
+  if (!selectionBarEl) return;
+  selectionBarEl.hidden = selected.size < 2;
+  const countEl = selectionBarEl.querySelector(".imv-selection-count");
+  if (countEl) countEl.textContent = `${selected.size} selected`;
+}
+
+// Returns true when the click was a Ctrl/Cmd/Shift selection click (no detail change).
+function handleListRowSelectionClick(event, img) {
+  const result = listSelection.applyClick(listMultiSelection, {
+    key: safeAbsoluteUrl(img.src),
+    ctrl: event.ctrlKey || event.metaKey,
+    shift: event.shiftKey,
+    currentKey: selectedImageSrc,
+    orderedKeys: getVisibleListKeys()
+  });
+  listMultiSelection = { selected: result.selected, anchor: result.anchor };
+  syncListSelectionUi();
+  return !result.plain;
+}
+
+function selectAllVisibleListRows() {
+  const keys = getVisibleListKeys();
+  listMultiSelection = { selected: listSelection.selectAll(keys), anchor: listMultiSelection.anchor || keys[0] || "" };
+  syncListSelectionUi();
+}
+
+async function downloadSelectedImages() {
+  const exportImages = getSelectedListImages();
+  if (!exportImages.length) return;
+  setStatusMessage(`Preparing ZIP for ${exportImages.length} selected image(s)...`);
+  try {
+    const result = await chrome.runtime.sendMessage({ type: "DOWNLOAD_IMAGES_ZIP", images: exportImages });
+    if (result?.error) {
+      setStatusMessage(`ZIP export failed: ${result.error}`);
+      return;
+    }
+    setStatusMessage(
+      `ZIP download started with ${result?.started ?? 0}/${result?.total ?? exportImages.length} selected image(s).` +
+      ((result?.failed ?? 0) > 0 ? ` Failed: ${result.failed}.` : "")
+    );
+  } catch (e) {
+    setStatusMessage(`ZIP export failed: ${String(e)}`);
+  }
+}
+
+async function copySelectedUrls() {
+  const urls = getSelectedListImages().map((img) => safeAbsoluteUrl(img.src));
+  if (!urls.length) return;
+  const copied = await copyTextToClipboard(urls.join("\n"));
+  setStatusMessage(copied ? `Copied ${urls.length} URL(s).` : "Could not copy URLs.");
+}
+
+async function copySelectedMetadata() {
+  const images = getSelectedListImages();
+  if (!images.length) return;
+  setStatusMessage(`Collecting metadata for ${images.length} image(s)...`);
+  const rows = await Promise.all(images.map(async (img) => {
+    const url = safeAbsoluteUrl(img.src);
+    const listMeta = await getListMetadataForImage(img.src);
+    return { url, ...(listMeta || EMPTY_LIST_META) };
+  }));
+  const copied = await copyTextToClipboard(JSON.stringify(rows, null, 2));
+  setStatusMessage(copied ? `Copied metadata for ${rows.length} image(s).` : "Could not copy metadata.");
+}
+
+function createSelectionBar() {
+  selectionBarEl = document.createElement("div");
+  selectionBarEl.className = "imv-selection-bar";
+  selectionBarEl.hidden = true;
+  const countEl = document.createElement("span");
+  countEl.className = "imv-selection-count";
+  selectionBarEl.appendChild(countEl);
+  const actions = [
+    ["Download", "Download selected images as ZIP", downloadSelectedImages],
+    ["Copy URLs", "Copy selected image URLs", copySelectedUrls],
+    ["Copy metadata", "Copy selected image metadata as JSON", copySelectedMetadata],
+    ["Clear", "Clear selection", clearListSelection]
+  ];
+  for (const [label, title, handler] of actions) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "imv-btn imv-selection-btn";
+    btn.textContent = label;
+    btn.title = title;
+    btn.addEventListener("click", () => handler());
+    selectionBarEl.appendChild(btn);
+  }
+  return selectionBarEl;
+}
+
+function onListSelectAllKey(event) {
+  if (!(event.ctrlKey || event.metaKey) || event.altKey || String(event.key).toLowerCase() !== "a") return;
+  if (isTypingTarget(event.target)) return;
+  event.preventDefault();
+  event.stopPropagation();
+  selectAllVisibleListRows();
+}
+
+// --- Details quick-copy: click (or Enter/Space on) a key/value row copies its value ---
+function markCopyableKvRows(root) {
+  if (!root) return;
+  for (const row of root.querySelectorAll(".imv-kv-row")) {
+    if (row.dataset.imvCopy) continue;
+    row.dataset.imvCopy = "1";
+    row.classList.add("imv-kv-copyable");
+    row.tabIndex = 0;
+    row.title = "Click to copy value";
+  }
+}
+
+async function onDetailsKvCopy(event) {
+  if (event.type === "keydown" && event.key !== "Enter" && event.key !== " ") return;
+  if (event.defaultPrevented) return;
+  const row = event.target?.closest?.(".imv-kv-copyable");
+  if (!row || !detailsEl?.contains(row)) return;
+  // Host/source URL values keep their open-link behaviour.
+  if (event.target.closest(".imv-link-value")) return;
+  if (event.type === "click") {
+    const sel = window.getSelection?.();
+    if (sel && !sel.isCollapsed && row.contains(sel.anchorNode)) return;
+  } else {
+    event.preventDefault();
+  }
+  const key = row.querySelector(".imv-kv-key")?.textContent || "";
+  const value = row.querySelector(".imv-kv-value")?.textContent || "";
+  const copied = await copyTextToClipboard(value);
+  setStatusMessage(copied ? `Copied ${key || "value"}` : `Could not copy ${key || "value"}`);
+  if (!copied) return;
+  row.classList.add("imv-kv-copied");
+  window.setTimeout(() => row.classList.remove("imv-kv-copied"), 1200);
+}
+
 function scanNow(selectedSrc) {
   activeMetadataRequestId += 1;
+  listMultiSelection = { selected: new Set(), anchor: "" };
   setStatusMessage("Scanning...");
   const images = collectImages();
   lastScannedImages = images;
@@ -2193,6 +2361,8 @@ function closeOverlay() {
       filterButtons.clear();
       availableFilterTypes = new Set();
       visibleListImages = [];
+      listMultiSelection = { selected: new Set(), anchor: "" };
+      selectionBarEl = null;
       detailsEl = null;
       statusEl = null;
       panelEl = null;
@@ -2450,11 +2620,16 @@ function openOverlay(initialSelectedSrc) {
   listControls.appendChild(filterBarEl);
   listEl.appendChild(listControls);
   listEl.appendChild(listItemsEl);
+  listEl.appendChild(createSelectionBar());
   listEl.appendChild(listActionRow);
+  listItemsEl.tabIndex = 0;
+  listEl.addEventListener("keydown", onListSelectAllKey);
 
   detailsEl = document.createElement("div");
   detailsEl.className = "imv-details";
   detailsEl.textContent = "Select an image to view metadata.";
+  detailsEl.addEventListener("click", onDetailsKvCopy);
+  detailsEl.addEventListener("keydown", onDetailsKvCopy);
 
   body.appendChild(listEl);
   body.appendChild(detailsEl);

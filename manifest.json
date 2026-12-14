@@ -35,6 +35,7 @@
         "modules/preview-modes.js",
         "modules/prefs.js",
         "modules/search-query.js",
+        "modules/selection.js",
         "content.js"
       ],
       "run_at": "document_idle"
