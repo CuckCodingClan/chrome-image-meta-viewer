@@ -96,8 +96,8 @@ test('content.js applies loaded prefs to list state and module selections',()=>{
  const run=c=>vm.runInContext(c,context);
  run(`applyPrefsToState(ImageMetaPrefs.normalize({listSortKey:'date',listSearchMode:'path',listSearchQuery:'Canon',listTypeFilters:['png'],showImageVariants:true,scopeType:'waveform',previewMode:'alpha',listWidth:500}))`);
  assert.equal(run('listSortKey'),'date');assert.equal(run('listSearchMode'),'path');assert.equal(run('listSearchQuery'),'canon');
- assert.deepEqual(run('Array.from(listTypeFilters)'),['png']);assert.equal(run('showImageVariants'),true);assert.equal(run('listColumnWidth'),500);
+ assert.deepEqual([...run('Array.from(listTypeFilters)')],['png']);assert.equal(run('showImageVariants'),true);assert.equal(run('listColumnWidth'),500);
  assert.equal(calls.scope,'waveform');assert.equal(calls.mode,'alpha');
  const saved=run('ImageMetaPrefs.normalize(collectPrefs())');
- assert.equal(saved.scopeType,'waveform');assert.equal(saved.previewMode,'alpha');assert.equal(saved.listWidth,500);assert.deepEqual(saved.listTypeFilters,['png']);
+ assert.equal(saved.scopeType,'waveform');assert.equal(saved.previewMode,'alpha');assert.equal(saved.listWidth,500);assert.deepEqual([...saved.listTypeFilters],['png']);
 });
