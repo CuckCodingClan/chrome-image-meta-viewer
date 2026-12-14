@@ -1,48 +1,151 @@
+// XMP extraction uses indexOf scans instead of lazy [\s\S]*? regexes: those rescan to the end of the
+// text for every unmatched opener, which is quadratic on crafted or corrupted XMP (R13). Every helper
+// keeps the old regex semantics (case-insensitive tag names, first opener wins).
+
+// ASCII-only lowercase keeps indices aligned with the original text (String#toLowerCase can change length).
+function asciiLower(text) {
+  return text.replace(/[A-Z]+/g, (s) => s.toLowerCase());
+}
+
+function stripCdata(text) {
+  let out = "";
+  let pos = 0;
+  for (;;) {
+    const open = text.indexOf("<![CDATA[", pos);
+    if (open < 0) break;
+    const close = text.indexOf("]]>", open + 9);
+    if (close < 0) break;
+    out += text.slice(pos, open) + text.slice(open + 9, close);
+    pos = close + 3;
+  }
+  return pos ? out + text.slice(pos) : text;
+}
+
+// Same as .replace(/<[^>]+>/g, " ").
+function replaceTags(text) {
+  let out = "";
+  let pos = 0;
+  let from = 0;
+  for (;;) {
+    const lt = text.indexOf("<", from);
+    if (lt < 0) break;
+    const gt = text.indexOf(">", lt + 1);
+    if (gt < 0) break;
+    if (gt === lt + 1) {
+      from = lt + 1;
+      continue;
+    }
+    out += text.slice(pos, lt) + " ";
+    pos = gt + 1;
+    from = pos;
+  }
+  return pos ? out + text.slice(pos) : text;
+}
+
 function stripXmlTags(text) {
-  return String(text || "")
-    .replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, "$1")
-    .replace(/<[^>]+>/g, " ")
+  return replaceTags(stripCdata(String(text || "")))
     .replace(/\s+/g, " ")
     .trim();
 }
 
-function firstMatch(xml, patterns) {
-  for (const re of patterns) {
-    const m = xml.match(re);
-    if (m && m[1]) {
-      const value = stripXmlTags(m[1]);
-      if (value) return value;
-    }
-  }
+// Prepared XMP text: original plus an index-aligned lowercase copy for case-insensitive searches.
+function prepare(xml) {
+  return { xml, lower: asciiLower(xml) };
+}
+
+// Equivalent of /<open[^>]*>[\s\S]*?<rdf:li[^>]*>([\s\S]*?)<\/rdf:li>/i from `from`.
+// Returns [captureStart, captureEnd, matchEnd] or null. If the first opener fails, later ones fail too.
+function findRdfLi(doc, open, from = 0) {
+  const { lower } = doc;
+  const start = lower.indexOf(open, from);
+  if (start < 0) return null;
+  const gt = lower.indexOf(">", start + open.length);
+  if (gt < 0) return null;
+  const li = lower.indexOf("<rdf:li", gt + 1);
+  if (li < 0) return null;
+  const liGt = lower.indexOf(">", li + 7);
+  if (liGt < 0) return null;
+  const end = lower.indexOf("</rdf:li>", liGt + 1);
+  if (end < 0) return null;
+  return [liGt + 1, end, end + 9];
+}
+
+// Equivalent of /<name[^>]*>([\s\S]*?)<\/name>/i from `from`.
+function findTag(doc, name, from = 0) {
+  const { lower } = doc;
+  const open = `<${name}`;
+  const start = lower.indexOf(open, from);
+  if (start < 0) return null;
+  const gt = lower.indexOf(">", start + open.length);
+  if (gt < 0) return null;
+  const close = `</${name}>`;
+  const end = lower.indexOf(close, gt + 1);
+  if (end < 0) return null;
+  return [gt + 1, end, end + close.length];
+}
+
+function captured(doc, m) {
+  return m ? stripXmlTags(doc.xml.slice(m[0], m[1])) : "";
+}
+
+// Attribute patterns are linear already (each scan stops at the next quote).
+function readAttr(doc, attrName) {
+  const re = new RegExp(`\\b${attrName}\\s*=\\s*["']([^"']+)["']`, "i");
+  const m = doc.xml.match(re);
+  return m && m[1] ? stripXmlTags(m[1]) : "";
+}
+
+function firstOf(...values) {
+  for (const value of values) if (value) return value;
   return "";
 }
 
-function allMatches(xml, patterns) {
-  const out = [];
-  for (const re of patterns) {
-    let m;
-    while ((m = re.exec(xml))) {
-      const value = stripXmlTags(m[1]);
-      if (value && !out.includes(value)) out.push(value);
-    }
+function readTag(doc, tagName) {
+  return captured(doc, findTag(doc, tagName.toLowerCase()));
+}
+
+function readAttrOrTag(doc, name) {
+  return readAttr(doc, name) || readTag(doc, name);
+}
+
+function allRdfLi(doc, open, out) {
+  for (let from = 0; ;) {
+    const m = findRdfLi(doc, open, from);
+    if (!m) break;
+    const value = captured(doc, m);
+    if (value) out.add(value);
+    from = m[2];
   }
-  return out;
 }
 
-function readAttr(xml, attrName) {
-  const re = new RegExp(`\\b${attrName}\\s*=\\s*["']([^"']+)["']`, "i");
-  const m = xml.match(re);
-  return m && m[1] ? stripXmlTags(m[1]) : "";
+function allTags(doc, name, out) {
+  for (let from = 0; ;) {
+    const m = findTag(doc, name, from);
+    if (!m) break;
+    const value = captured(doc, m);
+    if (value) out.add(value);
+    from = m[2];
+  }
 }
 
-function readTag(xml, tagName) {
-  const re = new RegExp(`<${tagName}[^>]*>([\\s\\S]*?)<\\/${tagName}>`, "i");
-  const m = xml.match(re);
-  return m && m[1] ? stripXmlTags(m[1]) : "";
+// Total XMP text parsed per file. Real XMP (even Photoshop documents with huge DocumentAncestors
+// bags, ~5 MiB) stays far below this; parsing is linear (~35 ms/MiB worst case), so the cap bounds a
+// crafted file that repeats XMP chunks or segments to ~0.6 s.
+export const MAX_XMP_CHARS_PER_FILE = 16 * 1024 * 1024;
+
+export function createXmpBudget(maxChars = MAX_XMP_CHARS_PER_FILE) {
+  return { remaining: maxChars };
 }
 
-function readAttrOrTag(xml, name) {
-  return readAttr(xml, name) || readTag(xml, name);
+// Parses one XMP packet against the file's budget. Text beyond the budget is not parsed (the file still
+// reports XMP present); a packet straddling the limit is parsed up to it.
+export function parseXmpWithBudget(xmpText, budget) {
+  const text = String(xmpText || "");
+  if (!budget) return parseXmpFields(text);
+  if (budget.remaining <= 0) return {};
+  const slice = text.length > budget.remaining ? text.slice(0, budget.remaining) : text;
+  budget.remaining -= slice.length;
+  return parseXmpFields(slice);
 }
 
 function asNumberText(value) {
@@ -54,28 +157,16 @@ function asNumberText(value) {
 }
 
 export function parseXmpFields(xmpText) {
-  const xml = String(xmpText || "");
-  if (!xml) return {};
-  const title = firstMatch(xml, [
-    /<dc:title[^>]*>[\s\S]*?<rdf:li[^>]*>([\s\S]*?)<\/rdf:li>/i,
-    /\bxmp:Title\s*=\s*["']([^"']+)["']/i
-  ]);
-  const description = firstMatch(xml, [
-    /<dc:description[^>]*>[\s\S]*?<rdf:li[^>]*>([\s\S]*?)<\/rdf:li>/i,
-    /\bxmp:Description\s*=\s*["']([^"']+)["']/i
-  ]);
-  const creator = firstMatch(xml, [
-    /<dc:creator[^>]*>[\s\S]*?<rdf:li[^>]*>([\s\S]*?)<\/rdf:li>/i,
-    /\bphotoshop:Author\s*=\s*["']([^"']+)["']/i
-  ]);
-  const rights = firstMatch(xml, [
-    /<dc:rights[^>]*>[\s\S]*?<rdf:li[^>]*>([\s\S]*?)<\/rdf:li>/i,
-    /\bxmpRights:UsageTerms\s*=\s*["']([^"']+)["']/i
-  ]);
-  const keywords = allMatches(xml, [
-    /<dc:subject[^>]*>[\s\S]*?<rdf:li[^>]*>([\s\S]*?)<\/rdf:li>/gi,
-    /<pdf:Keywords[^>]*>([\s\S]*?)<\/pdf:Keywords>/gi
-  ]);
+  const text = String(xmpText || "");
+  if (!text) return {};
+  const xml = prepare(text);
+  const title = firstOf(captured(xml, findRdfLi(xml, "<dc:title")), readAttr(xml, "xmp:Title"));
+  const description = firstOf(captured(xml, findRdfLi(xml, "<dc:description")), readAttr(xml, "xmp:Description"));
+  const creator = firstOf(captured(xml, findRdfLi(xml, "<dc:creator")), readAttr(xml, "photoshop:Author"));
+  const rights = firstOf(captured(xml, findRdfLi(xml, "<dc:rights")), readAttr(xml, "xmpRights:UsageTerms"));
+  const keywords = new Set(); // insertion-ordered, linear dedupe
+  allRdfLi(xml, "<dc:subject", keywords);
+  allTags(xml, "pdf:keywords", keywords);
   const develop = {
     processVersion: readAttrOrTag(xml, "crs:ProcessVersion"),
     profile: readAttrOrTag(xml, "crs:CameraProfile"),
@@ -104,7 +195,7 @@ export function parseXmpFields(xmpText) {
     description,
     creator,
     rights,
-    keywords: keywords.length ? keywords.join(", ") : "",
+    keywords: keywords.size ? [...keywords].join(", ") : "",
     develop: developEntries.length ? Object.fromEntries(developEntries) : undefined
   };
 }

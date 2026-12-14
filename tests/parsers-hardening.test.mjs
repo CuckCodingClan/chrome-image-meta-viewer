@@ -101,3 +101,67 @@ test('P11: MakerNote becomes a lossless hex string, text-like UNDEFINED tags sta
   assert.ok(pretty.length < 90000, `Raw EXIF card text is ${pretty.length} chars`);
   assert.ok(pretty.split('\n').length < 400);
 });
+
+function pngWithChunks(chunks) {
+  const sig = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  const chunk = (type, data) => {
+    const head = Buffer.alloc(8); head.writeUInt32BE(data.length); head.write(type, 4);
+    return Buffer.concat([head, data, Buffer.alloc(4)]);
+  };
+  const ihdr = Buffer.alloc(13); ihdr.writeUInt32BE(1); ihdr.writeUInt32BE(1, 4); ihdr[8] = 8; ihdr[9] = 6;
+  return Buffer.concat([sig, chunk('IHDR', ihdr), ...chunks.map(([t, d]) => chunk(t, d)), chunk('IEND', Buffer.alloc(0))]);
+}
+const itxtXmp = (xml) => Buffer.concat([Buffer.from('XML:com.adobe.xmp\0\0\0\0\0'), Buffer.from(xml)]);
+
+test('R13: crafted XMP openers parse in linear time', async () => {
+  const { parseXmpFields } = await import('../modules/image-parsers/metadata-text.js');
+  for (const unit of ['<dc:title>', '<crs:Exposure2012 ', '<dc:subject>', '<![CDATA[', '<']) {
+    const xml = unit.repeat(Math.ceil((512 * 1024) / unit.length));
+    const { ms } = timed(() => parseXmpFields(xml));
+    assert.ok(ms < 200, `${unit} x 512 KiB took ${ms} ms`);
+  }
+  const unique = Array.from({ length: 40000 }, (_, i) => `<dc:subject><rdf:li>k${i}</rdf:li>`).join('');
+  const { out, ms } = timed(() => parseXmpFields(unique));
+  assert.ok(ms < 200, `40k unique keywords took ${ms} ms`);
+  assert.ok(out.keywords.endsWith('k39999'));
+  const png = pngWithChunks([['iTXt', itxtXmp('<dc:title>'.repeat(26000))]]);
+  const info = timed(() => parseImageInfo(ab(png), 'image/png'));
+  assert.ok(info.ms < 100, `PNG with 254 KiB crafted XMP took ${info.ms} ms`);
+  assert.equal(info.out.xmp, 'Yes');
+});
+
+test('R13: real-world 5 MiB Photoshop XMP still parses completely', async () => {
+  const head = '<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF><rdf:Description crs:Exposure2012="+0.35" crs:Contrast2012="+10">'
+    + '<dc:title><rdf:Alt><rdf:li xml:lang="x-default">Title &amp; <![CDATA[more]]></rdf:li></rdf:Alt></dc:title>'
+    + '<photoshop:DocumentAncestors><rdf:Bag>';
+  const li = '<rdf:li>xmp.did:0123456789abcdef0123456789abcdef</rdf:li>';
+  // Fields placed after 5 MiB of ancestors must still be found.
+  const tail = '</rdf:Bag></photoshop:DocumentAncestors><dc:subject><rdf:Bag><rdf:li>late</rdf:li><rdf:li>keyword</rdf:li></rdf:Bag></dc:subject>'
+    + '<crs:ToneCurveName2012>Linear</crs:ToneCurveName2012></rdf:Description></rdf:RDF></x:xmpmeta>';
+  const xml = head + li.repeat(Math.floor((5 * 1048576) / li.length)) + tail;
+  for (const [label, bytes] of [['png', pngWithChunks([['iTXt', itxtXmp(xml)]])], ['webp', (() => {
+    const data = Buffer.from(xml); const pad = data.length % 2;
+    const out = Buffer.alloc(12 + 8 + data.length + pad + 18);
+    out.write('RIFF'); out.writeUInt32LE(out.length - 8, 4); out.write('WEBP', 8);
+    out.write('XMP ', 12); out.writeUInt32LE(data.length, 16); data.copy(out, 20);
+    const vp8x = 20 + data.length + pad; out.write('VP8X', vp8x); out.writeUInt32LE(10, vp8x + 4);
+    return out;
+  })()]]) {
+    const { out, ms } = timed(() => parseImageInfo(ab(bytes), `image/${label}`));
+    assert.ok(ms < 1000, `${label} took ${ms} ms`);
+    assert.equal(out.xmpFields.title, 'Title &amp; more', label);
+    // Existing semantics: the first rdf:li of each dc:subject (unchanged by the linear rewrite).
+    assert.equal(out.xmpFields.keywords, 'late', label);
+    assert.equal(out.xmpFields.develop.toneCurveName, 'Linear', label);
+    assert.equal(out.xmpFields.develop.exposure, '0.35', label);
+  }
+});
+
+test('R13: XMP text per file is capped across chunks', async () => {
+  const { createXmpBudget, parseXmpWithBudget, MAX_XMP_CHARS_PER_FILE } = await import('../modules/image-parsers/metadata-text.js');
+  assert.ok(MAX_XMP_CHARS_PER_FILE >= 8 * 1048576, 'real Photoshop XMP must fit');
+  const budget = createXmpBudget(100);
+  assert.equal(parseXmpWithBudget('<dc:title><rdf:li>a</rdf:li></dc:title>', budget).title, 'a');
+  assert.equal(parseXmpWithBudget(' '.repeat(80) + '<dc:title><rdf:li>b</rdf:li></dc:title>', budget).title, '');
+  assert.deepEqual(parseXmpWithBudget('<dc:title><rdf:li>c</rdf:li></dc:title>', budget), {});
+});

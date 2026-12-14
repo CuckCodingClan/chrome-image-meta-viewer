@@ -1,4 +1,4 @@
-import { parseXmpFields } from "./metadata-text.js";
+import { createXmpBudget, parseXmpWithBudget } from "./metadata-text.js";
 
 function readAsciiAt(view, offset, length) {
   let out = "";
@@ -21,6 +21,7 @@ export function parseWebpInfo(view) {
   let exif = false;
   let xmp = false;
   let xmpFields = {};
+  const xmpBudget = createXmpBudget();
   let frameCount = 0;
   let durationMs = 0;
   let loopCount = -1;
@@ -89,7 +90,7 @@ export function parseWebpInfo(view) {
       xmp = true;
       const bytes = new Uint8Array(view.buffer, view.byteOffset + dataOffset, chunkSize);
       const text = new TextDecoder("utf-8", { fatal: false }).decode(bytes);
-      Object.assign(xmpFields, parseXmpFields(text));
+      Object.assign(xmpFields, parseXmpWithBudget(text, xmpBudget));
     }
 
     offset = dataOffset + chunkSize + (chunkSize % 2);

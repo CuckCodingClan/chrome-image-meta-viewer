@@ -1,4 +1,4 @@
-import { parseXmpFields } from "./metadata-text.js";
+import { createXmpBudget, parseXmpWithBudget } from "./metadata-text.js";
 
 function readAsciiAt(view, offset, length) {
   let out = "";
@@ -43,6 +43,7 @@ export function parsePngInfo(view) {
   let exif = false;
   let xmp = false;
   let xmpFields = {};
+  const xmpBudget = createXmpBudget();
   let animation = false;
   let frameCount = 0;
   let loopCount = -1;
@@ -104,7 +105,7 @@ export function parsePngInfo(view) {
       const text = readText(bytes);
       if (/xmp|xml:com\.adobe\.xmp/i.test(text)) {
         xmp = true;
-        Object.assign(xmpFields, parseXmpFields(text));
+        Object.assign(xmpFields, parseXmpWithBudget(text, xmpBudget));
       }
     }
 

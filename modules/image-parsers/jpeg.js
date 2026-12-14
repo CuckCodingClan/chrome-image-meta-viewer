@@ -1,4 +1,4 @@
-import { parseXmpFields, parseIptcFields } from "./metadata-text.js";
+import { createXmpBudget, parseXmpWithBudget, parseIptcFields } from "./metadata-text.js";
 
 function readAsciiAt(view, offset, length) {
   let out = "";
@@ -126,6 +126,7 @@ export function parseJpegInfo(view) {
   let hasXmp = false;
   let hasIptc = false;
   const xmpFields = {};
+  const xmpBudget = createXmpBudget();
   const iptcFields = {};
 
   while (offset + 4 <= view.byteLength) {
@@ -171,9 +172,11 @@ export function parseJpegInfo(view) {
       const app1Head = readAsciiAt(view, segmentStart, Math.min(35, segmentEnd - segmentStart));
       if (app1Head.startsWith("http://ns.adobe.com/xap/1.0/")) {
         hasXmp = true;
+      }
+      if (app1Head.startsWith("http://ns.adobe.com/xap/1.0/") && xmpBudget.remaining > 0) {
         const xmpBytes = readBytes(view, segmentStart, segmentEnd - segmentStart);
         const xmpText = new TextDecoder("utf-8", { fatal: false }).decode(xmpBytes);
-        Object.assign(xmpFields, parseXmpFields(xmpText));
+        Object.assign(xmpFields, parseXmpWithBudget(xmpText, xmpBudget));
       }
     }
 
