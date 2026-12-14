@@ -199,3 +199,20 @@ Waveform/vectorscope release verification: **48 regression tests passed**, all 1
   `BASELINE=1` for old layout, and `RESULT_PATH` to write JSON evidence.
 - Native scrollbars are enabled explicitly in UI tests: Playwright's default
   `--hide-scrollbars` would otherwise hide the layout regression.
+
+## Round 2 fixes
+
+- Scopes and preview never keep showing the previous image when the new image's pixels cannot be read
+  (cross-origin, over 12 MiB, non-`image/*` type, HTTP error, CSP). The stale frame is cleared and dimmed, and a
+  note says `Pixels unavailable: <reason>`. Pixel preview modes fall back to the plain image and say why.
+- Full-screen preview shows a canvas copy (no PNG `toDataURL`, which also works for tainted canvases). False colour
+  is about 5x faster with identical output.
+- Scopes read back only what they draw. The histogram bins the fast sample. Waveform and vectorscope copy only their
+  lattice rows (about 2.5 MiB instead of 23 MiB per navigation). GPU traces upload one instanced 6-float record
+  per segment. The traces are identical to before (`tests/scopes-round2.test.cjs` compares them with the
+  pre-change modules in `tests/fixtures/legacy-8f9a828/`).
+- The full-screen scope redraws on `imv-scope-rendered` and during transitions only. The scope settings
+  outside-click listener exists only while the panel is open. Closing the overlay releases the scope frame cache
+  and the WebGL state.
+- Theme variables live on `#imv-overlay-root` instead of the page's `:root`. The backdrop blur is static, and only
+  its opacity animates.
