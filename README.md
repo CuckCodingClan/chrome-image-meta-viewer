@@ -244,3 +244,11 @@ Waveform/vectorscope release verification: **48 regression tests passed**, all 1
   and the WebGL state.
 - Theme variables live on `#imv-overlay-root` instead of the page's `:root`. The backdrop blur is static, and only
   its opacity animates.
+- The overlay is isolated from the page (R10). It lives in an open shadow root on `#imv-overlay-host`, a direct child of `<html>`,
+  inside a modal `<dialog>`. The dialog is in the browser top layer, so the overlay paints above page modals and fullscreen elements, and an
+  `html` filter or transform does not move it. The host resets `all`, forces `direction: ltr` and undoes `html { zoom }`.
+  `content.css` and `css/scopes.css` are no longer injected into every page by the manifest. On the first open, the content script
+  fetches them as web-accessible resources and adopts them as constructable stylesheets, which later opens reuse. The overlay stays
+  hidden until they load. A wheel over the overlay that no overlay scroller can take is cancelled, so the page behind never scrolls;
+  page styles are not touched. Shortcut checks use `composedPath()[0]`, because `event.target` at document level is only the host.
+  `tests/browser-isolation.cjs` covers this.
