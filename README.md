@@ -229,7 +229,8 @@ Waveform/vectorscope release verification: **48 regression tests passed**, all 1
 - Page-created `blob:` URLs can't be read by the extension service worker; they are
   reported as unsupported. The service worker can't send the page's Referer either.
 - After an extension update, the toolbar button and context menu re-inject the content
-  scripts into tabs that were open before (`scripting` permission).
+  scripts into tabs that were open before (`scripting` permission). An overlay left on the
+  page by the previous version's script is removed first, so only one overlay opens.
 - Scopes and preview never keep showing the previous image when the new image's pixels cannot be read
   (cross-origin, over 12 MiB, non-`image/*` type, HTTP error, CSP). The stale frame is cleared and dimmed, and a
   note says `Pixels unavailable: <reason>`. Pixel preview modes fall back to the plain image and say why.

@@ -44,8 +44,16 @@ chrome.runtime.onStartup.addListener(() => {
 function isMissingReceiver(error) {
   return /Receiving end does not exist|Could not establish connection/i.test(String(error?.message || error));
 }
+// The tab may still show an overlay built by the orphaned script of the previous version.
+// It no longer works and the new script cannot see it, so remove it first: the old
+// script's detach observer then runs its own teardown (key handler, focus), and the click
+// opens exactly one fresh overlay.
+function removeStaleOverlays() {
+  for (const el of document.querySelectorAll("#imv-overlay-root")) el.remove();
+}
 async function injectContentScripts(tabId) {
   const scripts = chrome.runtime.getManifest().content_scripts || [];
+  await chrome.scripting.executeScript({ target: { tabId }, func: removeStaleOverlays });
   for (const entry of scripts) {
     if (entry.css?.length) await chrome.scripting.insertCSS({ target: { tabId }, files: entry.css });
     if (entry.js?.length) await chrome.scripting.executeScript({ target: { tabId }, files: entry.js });
