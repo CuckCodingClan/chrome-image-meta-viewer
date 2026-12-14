@@ -117,3 +117,14 @@ test('rescan skips the overlay root and its preview/fullscreen images (R3)', () 
   const doc = documentFor([pageImg, overlay, preview, thumb, fullscreen, after]);
   assert.deepEqual(urls(scanner().collectImages(doc)), ['https://example.test/photo.jpg', 'https://example.test/after.jpg']);
 });
+
+test('srcset images keep the largest candidate as identity and record the smallest as thumbnail (P10)', () => {
+  const imgEl = element('img', { srcset: 'p.jpg?width=400 400w, p.jpg?width=1600 1600w, p.jpg?width=800 800w' },
+    { currentSrc: 'https://example.test/page/p.jpg?width=800', src: 'https://example.test/page/p.jpg?width=800' });
+  const [result] = scanner().collectImages(documentFor([imgEl]));
+  assert.equal(result.src, 'https://example.test/page/p.jpg?width=1600');
+  assert.equal(result.thumbSrc, 'https://example.test/page/p.jpg?width=400');
+  // No srcset, a lazy placeholder currentSrc of another resource: no thumbnail hint.
+  const lazy = element('img', { 'data-src': 'real.jpg' }, { currentSrc: 'https://example.test/page/spinner.gif', src: 'https://example.test/page/spinner.gif' });
+  for (const r of scanner().collectImages(documentFor([lazy]))) assert.equal(r.thumbSrc, undefined);
+});

@@ -24,7 +24,8 @@ let listSearchQuery = "";
 let listSearchMode = "metadata";
 const FILTER_TYPES = ["jpeg", "png", "svg", "webp", "gif", "avif", "heif", "jxl", "bmp", "tiff", "ico"];
 const previewModes = globalThis.ImageMetaPreviewModes;
-const FILE_NAME_COMPARE_OPTIONS = { sensitivity: "base" };
+// One shared collator: localeCompare(…, options) builds a new one per call.
+const listCollator = new Intl.Collator(undefined, { sensitivity: "base" });
 const listTypeFilters = new Set(FILTER_TYPES);
 const FILTER_LABELS = {
   jpeg: "JPEG",
@@ -422,7 +423,7 @@ function toPositiveNumber(value) {
 }
 
 function compareFileNames(aName, bName) {
-  return aName.localeCompare(bName, undefined, FILE_NAME_COMPARE_OPTIONS);
+  return listCollator.compare(aName, bName);
 }
 
 const COMMON_ASPECT_RATIOS = [
@@ -1601,7 +1602,7 @@ function compareListItems(a, b) {
     const aEmpty = aCopy.trim() === "";
     const bEmpty = bCopy.trim() === "";
     if (aEmpty !== bEmpty) return aEmpty ? 1 : -1;
-    const c = aCopy.localeCompare(bCopy, undefined, FILE_NAME_COMPARE_OPTIONS);
+    const c = listCollator.compare(aCopy, bCopy);
     if (c !== 0) return c;
     return compareFileNames(a.fileName, b.fileName);
   }
@@ -1931,6 +1932,23 @@ function getImageVariantSizeScore(item) {
   return hintedArea > 0 ? hintedArea : Math.max(width, height);
 }
 
+// URL-derived list keys, computed once per scanned image entry (a rescan makes
+// new entries) instead of on every render.
+const listItemKeysByImage = new WeakMap();
+function getListItemKeys(img) {
+  let keys = listItemKeysByImage.get(img);
+  if (!keys) {
+    keys = {
+      srcAbs: safeAbsoluteUrl(img.src),
+      fileName: getFileName(img.src),
+      groupKey: getImageVariantGroupKey({ img }),
+      urlType: normalizeListType("", img.src)
+    };
+    if (img && typeof img === "object") listItemKeysByImage.set(img, keys);
+  }
+  return keys;
+}
+
 function getImageVariantGroupKey(item) {
   // A basename is not an identity: unrelated directories/hosts often use image.jpg.
   // Only query-sized variants of the same resource are grouped conservatively.
@@ -1958,8 +1976,8 @@ function buildVisibleImageItems(imageItems, selectedAbsolute) {
   const grouped = new Map();
   const selectedGroupBySrc = new Map();
   for (const item of imageItems) {
-    const groupKey = getImageVariantGroupKey(item);
-    const srcAbs = safeAbsoluteUrl(item.img.src);
+    const groupKey = item.groupKey ?? getImageVariantGroupKey(item);
+    const srcAbs = item.srcAbs ?? safeAbsoluteUrl(item.img.src);
     if (srcAbs) selectedGroupBySrc.set(srcAbs, groupKey);
     const existing = grouped.get(groupKey);
     if (!existing) {
@@ -1975,7 +1993,7 @@ function buildVisibleImageItems(imageItems, selectedAbsolute) {
   const visible = [];
   let selectedRowSrc = selectedAbsolute || "";
   for (const item of imageItems) {
-    const groupKey = getImageVariantGroupKey(item);
+    const groupKey = item.groupKey ?? getImageVariantGroupKey(item);
     const entry = grouped.get(groupKey);
     if (!entry || entry.representative !== item) continue;
     const variantCount = entry.variants.length;
@@ -1991,7 +2009,8 @@ function buildVisibleImageItems(imageItems, selectedAbsolute) {
     const selectedGroupKey = selectedGroupBySrc.get(selectedAbsolute);
     if (selectedGroupKey) {
       const selectedEntry = grouped.get(selectedGroupKey);
-      const representativeSrc = selectedEntry?.representative?.img?.src ? safeAbsoluteUrl(selectedEntry.representative.img.src) : "";
+      const representative = selectedEntry?.representative;
+      const representativeSrc = representative?.img?.src ? (representative.srcAbs ?? safeAbsoluteUrl(representative.img.src)) : "";
       if (representativeSrc) selectedRowSrc = representativeSrc;
     }
   }
@@ -2011,7 +2030,10 @@ function createImageRow(img, isSelected, preloadedListMeta = null, variantCount 
   thumb.className = "imv-thumb";
   thumb.loading = "lazy";
   thumb.decoding = "async";
-  thumb.src = img.src;
+  thumb.setAttribute("fetchpriority", "low");
+  // A smaller rendition the page already uses (smallest srcset candidate or
+  // currentSrc) when the scanner saw one; the row still analyses img.src.
+  thumb.src = img.thumbSrc || img.src;
 
   const meta = document.createElement("div");
   meta.className = "imv-meta";
@@ -2101,13 +2123,16 @@ function renderList(images, selectedSrc, hydrate = true) {
   const token = ++listRenderToken;
 
   const items = images.map((img) => {
-    const listMeta = getCachedListMetadataForImage(img.src);
+    const keys = getListItemKeys(img);
+    const listMeta = imageMetaCache.get(keys.srcAbs) || EMPTY_LIST_META;
     return {
       img,
       listMeta,
-      colorStats: getCachedColorStatsForImage(img.src),
-      fileName: getFileName(img.src),
-      normalizedType: normalizeListType(listMeta.fileType, img.src)
+      colorStats: imageColorStatsCache.get(keys.srcAbs) || EMPTY_COLOR_STATS,
+      fileName: keys.fileName,
+      srcAbs: keys.srcAbs,
+      groupKey: keys.groupKey,
+      normalizedType: listMeta.fileType ? normalizeListType(listMeta.fileType, img.src) : keys.urlType
     };
   });
 
@@ -2136,7 +2161,7 @@ function renderList(images, selectedSrc, hydrate = true) {
   }
 
   for (const item of visibleItems) {
-    const src = safeAbsoluteUrl(item.img.src);
+    const src = item.srcAbs;
     const isSelected = Boolean(selectedRowSrc && src === selectedRowSrc);
     // Unknown rows get null and keep "loading..." until their own request
     // resolves; known rows (cached or recently failed) show their values.
@@ -2181,7 +2206,7 @@ function startListHydration(images, visibleItems) {
   const ordered = [];
   const seen = new Set();
   for (const img of [...visibleItems.map((item) => item.img), ...images]) {
-    const key = safeAbsoluteUrl(img.src);
+    const key = getListItemKeys(img).srcAbs;
     if (seen.has(key)) continue;
     seen.add(key);
     ordered.push({ img, key });

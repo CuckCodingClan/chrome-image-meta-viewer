@@ -120,3 +120,20 @@ test('task queue promotes a queued row behind priority work (P2)', async () => {
   await tick(5);
   assert.deepEqual(started, ['busy', 'detail', 'c', 'a', 'b']);
 });
+
+test('rows show the scan thumbnail but keep the canonical src as identity; keys are derived once per scan (P10)', async () => {
+  const entry = { src: 'https://example.test/p.jpg?width=1600', thumbSrc: 'https://example.test/p.jpg?width=400', sourceKind: 'img' };
+  const { run, context } = loadContent({ images: [entry], sendMessage: () => new Promise(() => {}) });
+  run('var __parses=0; const __gf=getFileName; getFileName=(u)=>{__parses++; return __gf(u)}');
+  run('openOverlay()');
+  await tick(5);
+  const row = run(`listRowsByKey.get('https://example.test/p.jpg?width=1600')`);
+  assert.equal(row.dataset.srcAbs, 'https://example.test/p.jpg?width=1600');
+  assert.equal(row.children[0].src, 'https://example.test/p.jpg?width=400');
+  const afterOpen = run('__parses');
+  run(`sortSelectEl.value='fileSize'; sortSelectEl.dispatchEvent(new Event('change',{bubbles:true}))`);
+  run(`sortSelectEl.value='fileName'; sortSelectEl.dispatchEvent(new Event('change',{bubbles:true}))`);
+  assert.equal(run('__parses'), afterOpen, 'renders reuse the per-scan file name');
+  assert.equal(context.listCollator === undefined, true); // const, not a global property
+  assert.equal(run('compareFileNames("a.jpg","B.jpg") < 0 && compareFileNames("b.jpg","B.JPG") === 0'), true);
+});
