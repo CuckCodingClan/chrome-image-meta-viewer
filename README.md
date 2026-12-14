@@ -244,3 +244,9 @@ Waveform/vectorscope release verification: **48 regression tests passed**, all 1
   and the WebGL state.
 - Theme variables live on `#imv-overlay-root` instead of the page's `:root`. The backdrop blur is static, and only
   its opacity animates.
+- Status line reads "Found N images." (proper plural) without claiming which image is shown.
+- Dates: list metadata carries `dateSource` (`exif` | `xmp` | `http`). An HTTP Last-Modified fallback is shown
+  as local `YYYY-MM-DD HH:MM`, prefixed "Modified" in list cards and labelled "File modified (server)" in the
+  detail Image section (capture dates: "Captured"). The raw header stays visible in "Raw Fetch Info".
+- File sizes, percentages and decimal aspect ratios use `Intl.NumberFormat` with the browser locale
+  (`ImageMetaShared.formatNumber`), so decimals are consistently commas or dots.
