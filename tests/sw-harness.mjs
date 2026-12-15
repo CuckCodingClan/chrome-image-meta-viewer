@@ -30,6 +30,11 @@ export async function loadServiceWorker({ fetch, globals = {}, chrome = {} } = {
     setTimeout, clearTimeout, setInterval, clearInterval, btoa, atob, console, Date, Promise,
     ...injected, fetch, chrome: chromeApi, ...globals
   });
+  // Side-effect imports (classic scripts attaching to globalThis) run in the context first.
+  ctx.globalThis = ctx;
+  for (const m of raw.matchAll(/^import\s*["']([^"']+)["'];?\s*$/gm)) {
+    vm.runInContext(await readFile(new URL(m[1], ROOT), 'utf8'), ctx);
+  }
   vm.runInContext(source, ctx);
   return { ctx, listener: listeners.message, listeners, chrome: chromeApi, manifest };
 }

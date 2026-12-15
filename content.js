@@ -352,59 +352,48 @@ function loadAnalysisImage(sourceUrl) {
   });
 }
 
+// Page-side decode (fallback path): SVG, blob:/data: images and anything the
+// service worker could not decode. Same formula as the worker
+// (modules/color-stats.js), on a 96 px sample.
 async function computeColorStatsFromSource(sourceUrl) {
+  const lib = globalThis.ImageMetaColorStats;
+  if (!lib) return { ...EMPTY_COLOR_STATS };
   try {
     const img = await loadAnalysisImage(sourceUrl);
-    if (!img.naturalWidth || !img.naturalHeight) return { ...EMPTY_COLOR_STATS };
-    const maxEdge = 96;
-    const scale = Math.min(1, maxEdge / Math.max(img.naturalWidth, img.naturalHeight));
-    const w = Math.max(1, Math.round(img.naturalWidth * scale));
-    const h = Math.max(1, Math.round(img.naturalHeight * scale));
+    const size = lib.sampleSize(img.naturalWidth, img.naturalHeight);
+    if (!size) return { ...EMPTY_COLOR_STATS };
     const canvas = document.createElement("canvas");
-    canvas.width = w;
-    canvas.height = h;
+    canvas.width = size.width;
+    canvas.height = size.height;
     const ctx = canvas.getContext("2d", { willReadFrequently: true });
     if (!ctx) return { ...EMPTY_COLOR_STATS };
-    ctx.drawImage(img, 0, 0, w, h);
-    const data = ctx.getImageData(0, 0, w, h).data;
-
-    let lumSum = 0;
-    let satSum = 0;
-    let hueX = 0;
-    let hueY = 0;
-    let hueWeight = 0;
-    let count = 0;
-    for (let i = 0; i < data.length; i += 4) {
-      const a = data[i + 3];
-      if (a <= 0) continue;
-      const r = data[i];
-      const g = data[i + 1];
-      const b = data[i + 2];
-      const lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
-      const hsv = rgbToHsv(r, g, b);
-      lumSum += lum;
-      satSum += hsv.s;
-      if (hsv.s > 0.01) {
-        const rad = (hsv.h * Math.PI) / 180;
-        const wgt = hsv.s;
-        hueX += Math.cos(rad) * wgt;
-        hueY += Math.sin(rad) * wgt;
-        hueWeight += wgt;
-      }
-      count += 1;
-    }
-    if (!count) return { ...EMPTY_COLOR_STATS };
-    const brightness = (lumSum / count / 255) * 100;
-    const saturation = (satSum / count) * 100;
-    let hue = -1;
-    if (hueWeight > 0) {
-      const deg = (Math.atan2(hueY, hueX) * 180) / Math.PI;
-      hue = (deg + 360) % 360;
-    }
-    return { brightness, saturation, hue };
+    ctx.drawImage(img, 0, 0, size.width, size.height);
+    return lib.computeFromPixels(ctx.getImageData(0, 0, size.width, size.height).data);
   } catch {
     return { ...EMPTY_COLOR_STATS };
   }
+}
+
+function isPageOnlyUrl(urlText) {
+  return /^(?:blob|data):/i.test(String(urlText || ""));
+}
+
+// Colour stats for the list sort. http(s) images: the service worker decodes a
+// small bitmap and answers with three numbers (P5). Fallback (SVG, decode
+// errors): the old full data-URL path. Neither answer goes into the detail cache.
+async function requestColorStats(srcUrl) {
+  if (isPageOnlyUrl(srcUrl)) return computeColorStatsFromSource(srcUrl);
+  let reply = null;
+  try {
+    reply = await chrome.runtime.sendMessage({ type: "GET_IMAGE_COLOR_STATS", url: srcUrl });
+  } catch {
+    reply = null;
+  }
+  if (reply && !reply.error && Number.isFinite(reply.brightness)) {
+    return { brightness: reply.brightness, saturation: reply.saturation, hue: reply.hue };
+  }
+  const meta = await chrome.runtime.sendMessage({ type: "GET_IMAGE_METADATA", url: srcUrl, includeDataUrl: true });
+  return computeColorStatsFromSource(meta?.imageDataUrl || srcUrl);
 }
 
 async function getColorStatsForImage(srcUrl) {
@@ -415,8 +404,7 @@ async function getColorStatsForImage(srcUrl) {
   const state = { started: false };
   const promise = colorAnalysisQueue.run(() => {
     state.started = true;
-    return requestImageMetadata({ type: "GET_IMAGE_METADATA", url: srcUrl, includeDataUrl: true })
-      .then((meta) => computeColorStatsFromSource(meta?.imageDataUrl || srcUrl));
+    return requestColorStats(srcUrl);
   })
     .then((stats) => {
       imageColorStatsCache.set(key, stats || { ...EMPTY_COLOR_STATS });

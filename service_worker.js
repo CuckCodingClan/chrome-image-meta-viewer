@@ -2,6 +2,7 @@ import { extractExif } from "./modules/exif.js";
 import { parseImageInfo, addAsyncColorProfile } from "./modules/image-parsers/index.js";
 import { assessPrefix, prepareListPrefix } from "./modules/prefix-rules.js";
 import { makeEntryName, provisionalEntryName, sniffExportBody } from "./modules/export-names.js";
+import "./modules/color-stats.js";
 
 const IMAGE_MENU_ID = "imv-open-image-metadata";
 const ZIP_PREFIX = "image-metadata-viewer";
@@ -677,6 +678,80 @@ async function getMetadata(url, includeDataUrl, sender) {
   return response;
 }
 
+// Colour stats for the list's brightness/saturation/hue sort (P5). The worker decodes a
+// small bitmap and answers with three numbers, instead of sending the whole image as a
+// base64 data URL to the page for a full-resolution decode there. Uses cached bytes of
+// a detail request when present but never adds to the metadata cache (a colour sort over
+// hundreds of images would evict the hot details). Errors (SVG, blob:, undecodable)
+// make the content script fall back to its page-side decode.
+const COLOR_STATS_SVG = /svg/i;
+async function decodeColorSample(blob, width, height) {
+  const cs = globalThis.ImageMetaColorStats;
+  const want = cs.sampleSize(width, height);
+  // Resize while decoding when the header told us the size. Only the long edge is
+  // given so the browser keeps the aspect ratio after EXIF orientation.
+  const options = { resizeQuality: "low" };
+  if (want && width >= height) options.resizeWidth = want.width;
+  else if (want) options.resizeHeight = want.height;
+  let bitmap = await createImageBitmap(blob, want ? options : undefined);
+  try {
+    const size = cs.sampleSize(bitmap.width, bitmap.height);
+    if (!size) throw new Error("Image has no pixels.");
+    const canvas = new OffscreenCanvas(size.width, size.height);
+    const ctx = canvas.getContext("2d", { willReadFrequently: true });
+    ctx.drawImage(bitmap, 0, 0, size.width, size.height);
+    return { data: ctx.getImageData(0, 0, size.width, size.height).data, ...size };
+  } finally {
+    bitmap.close?.();
+    bitmap = null;
+  }
+}
+async function getColorStats(url, sender) {
+  const parsed = new URL(url);
+  if (parsed.protocol === "blob:") throw new Error(BLOB_UNSUPPORTED);
+  const key = metadataScopeKey(url, sender);
+  const hit = key && getFreshEntry(key);
+  let buf = hit?.buf || null;
+  let contentType = hit?.contentType || "";
+  if (!buf) {
+    const fetched = await fetchBytes(url);
+    if (!fetched.res.ok) throw new Error(`Fetch failed with status ${fetched.res.status}.`);
+    buf = fetched.buf;
+    contentType = String(fetched.res.headers.get("content-type") || "").toLowerCase();
+  }
+  const info = parseImageInfoSafe(buf, contentType);
+  if (COLOR_STATS_SVG.test(contentType) || info?.format === "svg") {
+    throw new Error("SVG is decoded page-side.");
+  }
+  const sample = await decodeColorSample(new Blob([buf], contentType ? { type: contentType } : undefined),
+    Number(info?.width) || 0, Number(info?.height) || 0);
+  const stats = globalThis.ImageMetaColorStats.computeFromPixels(sample.data);
+  return { ...stats, sampleWidth: sample.width, sampleHeight: sample.height, sourceBytes: buf.byteLength };
+}
+
+// blob: images (R16/R22): the worker cannot fetch them, so the content script reads the
+// bytes page-side and sends them here as base64. Answers in the GET_IMAGE_METADATA shape.
+const MAX_PAGE_BYTES = 32 * 1024 * 1024;
+function base64ToArrayBuffer(text) {
+  const value = String(text || "");
+  if (typeof Uint8Array.fromBase64 === "function") return Uint8Array.fromBase64(value).buffer;
+  const binary = atob(value);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i);
+  return bytes.buffer;
+}
+async function parsePageBytes(msg) {
+  const buf = base64ToArrayBuffer(msg.base64);
+  if (buf.byteLength > MAX_PAGE_BYTES) throw new Error("Image exceeds the 32 MiB page-side limit.");
+  const contentType = String(msg.contentType || "");
+  const headers = { "content-type": contentType, "content-length": String(buf.byteLength) };
+  const fetchInfo = { ok: true, status: 200, contentType, contentLength: String(buf.byteLength),
+    lastModified: "", pageFetched: true };
+  const exif = await parseExifFromArrayBuffer(buf);
+  const imageInfo = parseImageInfoSafe(buf, contentType);
+  return { url: msg.url, headers, fetchInfo, exif, imageInfo, imageDataUrl: "" };
+}
+
 // ZIP export (R8, R15). One export at a time. Images are fetched four at a time with a
 // 30 s limit per image and an overall deadline: what finished by then is packed and the
 // rest is reported as failed, so the export finishes well inside the MV3 limit of five
@@ -856,9 +931,25 @@ async function runZipExport(images, tabId) {
 }
 
 chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
-  if (!["GET_IMAGE_METADATA", "DOWNLOAD_IMAGES_ZIP"].includes(msg?.type)) return false;
+  if (!["GET_IMAGE_METADATA", "DOWNLOAD_IMAGES_ZIP", "GET_IMAGE_COLOR_STATS", "PARSE_IMAGE_BYTES"].includes(msg?.type)) return false;
   (async () => {
     try {
+    if (msg?.type === "GET_IMAGE_COLOR_STATS") {
+      try {
+        sendResponse(await getColorStats(msg.url, _sender));
+      } catch (e) {
+        sendResponse({ error: String(e?.message || e) });
+      }
+      return;
+    }
+    if (msg?.type === "PARSE_IMAGE_BYTES") {
+      try {
+        sendResponse(await parsePageBytes(msg));
+      } catch (e) {
+        sendResponse({ url: msg.url, headers: {}, fetchInfo: { error: String(e) }, exif: {}, imageInfo: {}, imageDataUrl: '' });
+      }
+      return;
+    }
     if (msg?.type === "GET_IMAGE_METADATA") {
       const url = msg.url;
       const includeDataUrl = Boolean(msg.includeDataUrl);

@@ -36,6 +36,7 @@
         "modules/shortcuts.js",
         "modules/overlay-host.js",
         "modules/export-progress.js",
+        "modules/color-stats.js",
         "content.js"
       ],
       "run_at": "document_idle"
