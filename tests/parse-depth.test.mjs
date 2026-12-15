@@ -426,3 +426,15 @@ test('JPEG technical fields on real libjpeg output (Pillow): q75 progressive 4:2
 test('PNG bit depth per channel comes from IHDR', () => {
   assert.equal(parseImageInfo(ab(pngOf([])), 'image/png').bitDepthPerChannel, 16);
 });
+
+test('EXIF text tags: UTF-8 bytes decode as UTF-8, other high bytes as Latin-1', () => {
+  const utf8AsLatin1 = (s) => Buffer.from(s, 'utf8').toString('latin1');
+  const exif = extractExif(ab(buildTiff({ ifd0: [
+    [0x8298, 2, utf8AsLatin1('© 2026 Jörg Müller')],
+    [0x013b, 2, 'Fran\u00e7ois'],
+    [0x010f, 2, 'Canon']
+  ] })));
+  assert.equal(exif.Copyright, '© 2026 Jörg Müller');
+  assert.equal(exif.Artist, 'François');
+  assert.equal(exif.Make, 'Canon');
+});

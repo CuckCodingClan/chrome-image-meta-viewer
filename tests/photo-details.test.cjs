@@ -15,7 +15,7 @@ function render(meta) {
     el: s,
     title: s.querySelector('.imv-section-title')?.textContent || '',
     rows: s.querySelectorAll('.imv-kv-row').map((r) => ({
-      el: r, key: r.dataset.key, label: r.querySelector('.imv-kv-key').textContent, value: r.querySelector('.imv-kv-value').textContent
+      el: r, key: r.dataset.key, label: r.querySelector('.imv-kv-key').textContent, value: r.querySelector('.imv-kv-value').textContent.replace(/\u00a0/g, ' ')
     }))
   }));
   return { run, all, sections, text: run('detailsEl.textContent') };
@@ -120,4 +120,14 @@ test('copy handler copies the row copy value (coordinates) instead of the displa
   assert.equal(run('JSON.stringify(__copied)'), '["48.208200, 16.373800"]');
   await run(`onDetailsKvCopy({ type: 'click', defaultPrevented: false, target: __row.querySelector('a') })`);
   assert.equal(run('__copied.length'), 1, 'clicking the map link does not copy');
+});
+
+test('numbers stay attached to their units when a value wraps', () => {
+  const { sections } = render(rich);
+  const summary = sections().find((x) => x.title === 'Summary');
+  const row = summary.rows.find((r) => r.label === 'Exposure');
+  const shown = row.el.querySelector('.imv-kv-value').textContent;
+  assert.match(shown, /\d\u00a0mm/);
+  assert.match(shown, /\(\d+\u00a0mm\u00a0eq\.\)/);
+  assert.equal(row.el.dataset.copyValue.includes('\u00a0'), false, 'copied value keeps normal spaces');
 });

@@ -9,7 +9,7 @@ const fs = require('node:fs'), path = require('node:path'), os = require('node:o
 const assert = require('node:assert/strict');
 
 const COUNT = 50;
-const EXT_NAME = 'Image Metadata Viewer';
+const EXT_NAME = JSON.parse(require('node:fs').readFileSync(require('node:path').join(__dirname, '..', 'manifest.json'), 'utf8')).name;
 
 async function makeFixtures(root) {
   const profile = fs.mkdtempSync(path.join(process.env.TMPDIR || os.tmpdir(), 'imv-color-gen-'));

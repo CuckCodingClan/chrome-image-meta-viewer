@@ -593,7 +593,8 @@ function createPhotoRow(item) {
   } else {
     const text = document.createElement("span");
     text.className = "imv-kv-text";
-    text.textContent = item.value;
+    // Number and unit stay together ("35 mm eq.", "1/125 s"); lines break only between items.
+    text.textContent = String(item.value ?? "").replace(/(\d) (?=(?:mm|s|EV|m|MP|KB|MB|GB|B)\b)/g, "$1\u00a0").replace(/ \(/g, "\u00a0(").replace(/ eq\./g, "\u00a0eq.");
     valueEl.appendChild(text);
   }
   if (item.title) {

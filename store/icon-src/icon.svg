@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <!-- Photo tile whose landscape is a luminance histogram. 384px artwork in 512 = 96/128 (store guideline). -->
+  <defs>
+    <clipPath id="inner"><rect x="76" y="76" width="360" height="360" rx="76"/></clipPath>
+    <linearGradient id="hill" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#FFC93C"/>
+      <stop offset="1" stop-color="#F29E1F"/>
+    </linearGradient>
+  </defs>
+  <rect x="64" y="64" width="384" height="384" rx="88" fill="#5B6672"/>
+  <rect x="76" y="76" width="360" height="360" rx="76" fill="#2E343B"/>
+  <g clip-path="url(#inner)">
+    <path d="M76 436 L76 388 C124 388 142 268 194 268 C240 268 250 338 290 338 C334 338 340 190 384 180 C410 174 424 210 436 240 L436 436 Z" fill="url(#hill)"/>
+  </g>
+  <circle cx="172" cy="168" r="40" fill="#F5F7FA"/>
+</svg>

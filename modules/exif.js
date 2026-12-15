@@ -150,13 +150,28 @@ function createBudget(byteLength) {
   return { chars, entries: MAX_ENTRIES, skippedEntries: 0, summarizedValues: 0 };
 }
 
+const utf8Decoder = typeof TextDecoder === "function" ? new TextDecoder("utf-8", { fatal: true }) : null;
+
+// EXIF "ASCII" tags are in practice often UTF-8 (cameras, Lightroom, phones write "©", umlauts).
+// Decode as UTF-8 when the bytes are valid UTF-8, otherwise byte-per-char (Latin-1), up to NUL.
 function readAscii(view, offset, length) {
-  let out = "";
-  for (let i = 0; i < length; i += 1) {
-    const c = view.getUint8(offset + i);
+  let end = 0;
+  let highBit = false;
+  while (end < length) {
+    const c = view.getUint8(offset + end);
     if (c === 0) break;
-    out += String.fromCharCode(c);
+    if (c > 0x7f) highBit = true;
+    end += 1;
   }
+  if (highBit && utf8Decoder) {
+    try {
+      return utf8Decoder.decode(new Uint8Array(view.buffer, view.byteOffset + offset, end));
+    } catch {
+      // not UTF-8: fall through to Latin-1
+    }
+  }
+  let out = "";
+  for (let i = 0; i < end; i += 1) out += String.fromCharCode(view.getUint8(offset + i));
   return out;
 }
 

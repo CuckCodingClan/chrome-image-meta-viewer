@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">
+  <!-- Hinted variant for 16/32 px: thicker frame, larger sun, exaggerated dip. -->
+  <defs><clipPath id="i"><rect x="3" y="3" width="26" height="26" rx="5"/></clipPath></defs>
+  <rect x="1" y="1" width="30" height="30" rx="7" fill="#6B7682"/>
+  <rect x="3" y="3" width="26" height="26" rx="5" fill="#2E343B"/>
+  <path clip-path="url(#i)" d="M3 29 L3 24 C6 24 7 16 11 16 C14 16 14.5 23 17.5 23 C20.5 23 21 11 25 11 C27 11 28 14 29 16 L29 29 Z" fill="#FFB52E"/>
+  <circle cx="10" cy="9.5" r="3.6" fill="#F5F7FA"/>
+</svg>
