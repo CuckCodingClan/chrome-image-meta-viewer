@@ -294,8 +294,10 @@
   position: relative;
   min-height: 0;
   display: flex;
+  flex-direction: column;
   align-items: stretch;
   justify-content: center;
+  gap: 8px;
   background: transparent;
   border: 0;
   border-radius: 0;
@@ -313,7 +315,7 @@
   border-radius: 0;
   padding: 0;
 }
-.imv-preview-media.is-alpha-mode {
+.imv-preview-media.is-alpha-mode .imv-preview-canvas {
   background-image:
     linear-gradient(45deg, rgba(255,255,255,0.08) 25%, transparent 25%),
     linear-gradient(-45deg, rgba(255,255,255,0.08) 25%, transparent 25%),
@@ -322,29 +324,37 @@
   background-size: 18px 18px;
   background-position: 0 0, 0 9px, 9px -9px, -9px 0;
 }
-.imv-preview-canvas { width: 100%; height: 100%; min-height: 0; object-fit: contain; background: transparent; cursor: zoom-in; }
+.imv-preview-canvas { flex: 1 1 auto; width: 100%; height: 100%; min-height: 0; object-fit: contain; background: transparent; cursor: zoom-in; }
 .imv-preview-source { position: absolute; width: 1px; height: 1px; opacity: 0; pointer-events: none; }
 .imv-preview-canvas.is-stale { opacity: 0.25; }
 .imv-preview-note { position: absolute; left: 50%; bottom: 12px; transform: translateX(-50%); z-index: 2; max-width: calc(100% - 24px); padding: 6px 10px; border-radius: 6px; background: color-mix(in srgb, var(--imv-color-surface) 92%, transparent); color: var(--imv-color-text); font-size: 12px; line-height: 1.35; text-align: center; pointer-events: none; }
 .imv-preview-note[hidden] { display: none; }
+/* Mode toolbar: a row above the preview (never over the image). It lays out
+   whatever modes preview-modes.js renders; the groups dissolve into the row so
+   mode-specific settings buttons (the peaking colour cog) sit at the end,
+   after a divider, instead of between the mode pills. */
 .imv-preview-modes {
-  position: absolute;
-  top: 10px;
-  left: 10px;
+  order: -1;
+  flex: none;
+  /* Shrink to the pills so the colour panel (anchored right) opens under the cog. */
+  align-self: flex-start;
+  max-width: 100%;
+  position: relative;
   z-index: 2;
   display: flex;
+  align-items: center;
   gap: 6px;
   flex-wrap: wrap;
-  padding: 6px;
-  border-radius: 8px;
-  background: color-mix(in srgb, var(--imv-color-surface) 88%, transparent);
-  backdrop-filter: blur(4px);
-  -webkit-backdrop-filter: blur(4px);
+  padding: 0;
 }
-.imv-preview-mode-group { position: relative; display: inline-flex; align-items: center; gap: 4px; }
+.imv-preview-mode-group { display: contents; }
+.imv-preview-mode-cog { order: 1; }
+.imv-preview-mode-cog { margin-left: 4px; position: relative; }
+.imv-preview-mode-cog::before { content: ""; position: absolute; left: -7px; top: 3px; bottom: 3px; width: 1px; background: var(--imv-color-border-soft); }
+.imv-preview-mode-panel { order: 2; }
 .imv-preview-mode-btn { border: 1px solid var(--imv-color-border); border-radius: 999px; background: var(--imv-color-surface-soft); color: var(--imv-color-secondary); font-size: 11px; padding: 4px 8px; cursor: pointer; }
 .imv-preview-mode-btn.is-active { color: var(--imv-color-text-strong); border-color: var(--imv-color-primary); box-shadow: 0 0 0 1px var(--imv-color-primary-ring); }
-.imv-preview-mode-cog { width: 24px; height: 24px; display: inline-flex; align-items: center; justify-content: center; padding: 0; border: 1px solid var(--imv-color-border); border-radius: 999px; background: var(--imv-color-surface-soft); cursor: pointer; }
+.imv-preview-mode-cog { flex: none; width: 24px; height: 24px; display: inline-flex; align-items: center; justify-content: center; padding: 0; border: 1px solid var(--imv-color-border); border-radius: 999px; background: var(--imv-color-surface-soft); cursor: pointer; }
 .imv-preview-mode-cog .imv-btn-glyph { width: 12px; height: 12px; }
 .imv-preview-mode-panel { position: absolute; top: calc(100% + 6px); right: 0; z-index: 3; display: none; gap: 6px; grid-template-columns: repeat(3, 18px); padding: 8px; border: 1px solid var(--imv-color-border); border-radius: 8px; background: color-mix(in srgb, var(--imv-color-surface) 94%, transparent); backdrop-filter: blur(4px); -webkit-backdrop-filter: blur(4px); }
 .imv-preview-mode-panel.is-open { display: grid; }
