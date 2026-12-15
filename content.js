@@ -524,8 +524,62 @@ function formatFileSize(bytes) {
   return `${shared.formatNumber(gb, 2, 2)} GB`;
 }
 
+// Display labels for key/value rows. Data keys (row data-key, copy, tests) stay
+// the raw camelCase names; only the visible key text is relabelled. Keys not
+// listed are humanized ("bitDepthPerChannel" -> "Bit depth per channel");
+// keys that already read as labels ("Captured", "XMP Title") stay as they are.
+const KV_LABELS = {
+  fileName: "File name",
+  alt: "Alt text",
+  host: "Host",
+  sourceUrl: "Source URL",
+  dimensions: "Dimensions",
+  aspectRatio: "Aspect ratio",
+  format: "Format",
+  width: "Width",
+  height: "Height",
+  animationDurationMs: "Animation duration (ms)",
+  yCbCrPositioning: "YCbCr positioning",
+  jpegSubsampling: "JPEG subsampling"
+};
+const KV_LABEL_ACRONYMS = new Set(["url", "dpi", "exif", "xmp", "iptc", "icc", "gps", "jpeg", "png", "id", "iso", "rgb", "hdr"]);
+
+function humanizeKey(key) {
+  const text = String(key ?? "");
+  if (!/^[a-z][a-zA-Z0-9]*$/.test(text)) return text;
+  const words = text
+    .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
+    .replace(/([A-Z]+)([A-Z][a-z])/g, "$1 $2")
+    .split(" ")
+    .map((word) => (KV_LABEL_ACRONYMS.has(word.toLowerCase()) ? word.toUpperCase() : word.toLowerCase()));
+  const first = words[0];
+  if (first && first !== first.toUpperCase()) words[0] = first.charAt(0).toUpperCase() + first.slice(1);
+  return words.join(" ");
+}
+
+function getKvLabel(key) {
+  return Object.prototype.hasOwnProperty.call(KV_LABELS, key) ? KV_LABELS[key] : humanizeKey(key);
+}
+
+// Long single-line values are ellipsized in CSS; the full text shows on hover.
+const KV_FULL_TEXT_ON_HOVER = new Set(["fileName", "host", "sourceUrl"]);
+
+function applyKvLabels(root) {
+  for (const row of root?.querySelectorAll?.(".imv-kv-row") || []) {
+    const keyEl = row.querySelector(".imv-kv-key");
+    if (!keyEl || keyEl.dataset.labelled) continue;
+    const key = row.dataset.key || keyEl.textContent;
+    keyEl.textContent = getKvLabel(key);
+    keyEl.dataset.labelled = "1";
+    const valueEl = row.querySelector(".imv-kv-value");
+    if (valueEl && !valueEl.title && KV_FULL_TEXT_ON_HOVER.has(key)) valueEl.title = valueEl.textContent;
+  }
+}
+
 function createKeyValueSection(title, entries) {
-  return shared.createKeyValueSection(document, title, entries, "imv-");
+  const card = shared.createKeyValueSection(document, title, entries, "imv-");
+  applyKvLabels(card);
+  return card;
 }
 
 // One key/value row from a photo-fields row descriptor { key, label, value, copyValue, link, chips, title }.
@@ -670,6 +724,7 @@ function createInlineKeyValueList(entries) {
     row.appendChild(valueEl);
     list.appendChild(row);
   }
+  applyKvLabels(list);
   markCopyableKvRows(list);
   return list.childElementCount ? list : null;
 }
