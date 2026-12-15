@@ -17,6 +17,9 @@
   };
   const easeInOutCubic = (t) => (t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2);
   const DEFAULT_SCOPE_BG = "#1b1e22";
+  // Histogram plot inset in CSS px (scaled in fullscreen).
+  const HISTOGRAM_INSET_X = 6;
+  const HISTOGRAM_INSET_TOP = 12;
 
   // Theme variables live on #imv-overlay-root (not the page's :root), inside the
   // overlay host's shadow root. Read them
@@ -375,16 +378,21 @@
       b: smoothB.map((v) => v / maxBin),
       w: smoothW.map((v) => v / maxBin)
     };
+    // Inner inset: bins 0 and 255 sit beside the rounded border instead of
+    // under it, and the tallest peak stays clear of the clipping triangles.
+    const insetX = Math.round(HISTOGRAM_INSET_X * fullscreenScale);
+    const insetTop = Math.round(HISTOGRAM_INSET_TOP * fullscreenScale);
+    const plotW = Math.max(1, width - 1 - 2 * insetX);
+    const plotH = Math.max(1, height - insetTop - 1);
     const buildPoints = (norm) => {
       const out = [];
-      for (let x = 0; x < width; x += 1) {
-        const pos = (x / Math.max(width - 1, 1)) * 255;
+      for (let i = 0; i <= plotW; i += 1) {
+        const pos = (i / plotW) * 255;
         const left = Math.max(0, Math.min(255, Math.floor(pos)));
         const right = Math.min(255, left + 1);
         const t = pos - left;
         const value = (norm[left] || 0) * (1 - t) + (norm[right] || 0) * t;
-        const h = value * (height - 2);
-        out.push({ x, y: height - h });
+        out.push({ x: insetX + i, y: height - value * plotH });
       }
       return out;
     };
