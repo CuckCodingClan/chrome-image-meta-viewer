@@ -59,6 +59,28 @@ const TAGS_EXIF = {
   0xa402: "ExposureMode",
   0xa403: "WhiteBalance",
   0xa406: "SceneCaptureType",
+  0x8830: "SensitivityType",
+  0x8832: "RecommendedExposureIndex",
+  0x9010: "OffsetTime",
+  0x9011: "OffsetTimeOriginal",
+  0x9012: "OffsetTimeDigitized",
+  0x9290: "SubSecTime",
+  0x9291: "SubSecTimeOriginal",
+  0x9292: "SubSecTimeDigitized",
+  0xa20e: "FocalPlaneXResolution",
+  0xa20f: "FocalPlaneYResolution",
+  0xa210: "FocalPlaneResolutionUnit",
+  0xa217: "SensingMethod",
+  0xa401: "CustomRendered",
+  0xa404: "DigitalZoomRatio",
+  0xa405: "FocalLengthIn35mmFilm",
+  0xa407: "GainControl",
+  0xa408: "Contrast",
+  0xa409: "Saturation",
+  0xa40a: "Sharpness",
+  0xa40c: "SubjectDistanceRange",
+  0xa420: "ImageUniqueID",
+  0xa430: "CameraOwnerName",
   0xa432: "LensSpecification",
   0xa433: "LensMake",
   0xa434: "LensModel",
@@ -75,7 +97,22 @@ const TAGS_GPS = {
   0x0005: "GPSAltitudeRef",
   0x0006: "GPSAltitude",
   0x0007: "GPSTimeStamp",
-  0x001d: "GPSDateStamp"
+  0x0008: "GPSSatellites",
+  0x0009: "GPSStatus",
+  0x000a: "GPSMeasureMode",
+  0x000b: "GPSDOP",
+  0x000c: "GPSSpeedRef",
+  0x000d: "GPSSpeed",
+  0x000e: "GPSTrackRef",
+  0x000f: "GPSTrack",
+  0x0010: "GPSImgDirectionRef",
+  0x0011: "GPSImgDirection",
+  0x0012: "GPSMapDatum",
+  0x001b: "GPSProcessingMethod",
+  0x001c: "GPSAreaInformation",
+  0x001d: "GPSDateStamp",
+  0x001e: "GPSDifferential",
+  0x001f: "GPSHPositioningError"
 };
 
 // Expansion limits (R12). Many IFD entries may point at the same bytes, so without a total budget a
@@ -257,6 +294,41 @@ function toGpsDecimal(coord, ref) {
   return value;
 }
 
+// Millimetres per FocalPlaneResolutionUnit (1 = none, 2 = inch, 3 = cm, 4 = mm, 5 = µm).
+const FOCAL_PLANE_UNIT_MM = { 2: 25.4, 3: 10, 4: 1, 5: 0.001 };
+const FULL_FRAME_DIAGONAL_MM = Math.hypot(36, 24);
+
+function finiteNumber(value) {
+  const n = Array.isArray(value) ? value[0] : value;
+  return typeof n === "number" && Number.isFinite(n) ? n : null;
+}
+
+// Crop factor and 35 mm equivalent focal length. FocalLengthIn35mmFilm wins; otherwise the sensor size
+// comes from the focal plane resolution and the EXIF pixel dimensions (both describe the full sensor
+// readout). Implausible results (resized images with stale focal plane values) are dropped.
+function deriveCropFactor(exif) {
+  const focal = finiteNumber(exif.FocalLength);
+  const focal35 = finiteNumber(exif.FocalLengthIn35mmFilm);
+  if (focal && focal35) {
+    const crop = focal35 / focal;
+    if (crop >= 0.2 && crop <= 20) {
+      return { cropFactor: Math.round(crop * 100) / 100, focalLength35mm: focal35, source: "35mm" };
+    }
+  }
+  const xRes = finiteNumber(exif.FocalPlaneXResolution);
+  const yRes = finiteNumber(exif.FocalPlaneYResolution) || xRes;
+  const unitMm = FOCAL_PLANE_UNIT_MM[finiteNumber(exif.FocalPlaneResolutionUnit) ?? 2];
+  const w = finiteNumber(exif.PixelXDimension) || finiteNumber(exif.ImageWidth);
+  const h = finiteNumber(exif.PixelYDimension) || finiteNumber(exif.ImageLength);
+  if (!xRes || !yRes || !unitMm || !w || !h) return null;
+  const diagonal = Math.hypot((w / xRes) * unitMm, (h / yRes) * unitMm);
+  const crop = FULL_FRAME_DIAGONAL_MM / diagonal;
+  if (!(crop >= 0.2 && crop <= 20)) return null;
+  const out = { cropFactor: Math.round(crop * 100) / 100, source: "focalPlane" };
+  if (focal) out.focalLength35mm = Math.round(focal * crop);
+  return out;
+}
+
 function findTiffHeaderStart(view) {
   if (view.byteLength < 8) return null;
   const byteOrder = readAscii(view, 0, 2);
@@ -338,7 +410,17 @@ export function extractExif(arrayBuffer) {
     const lon = toGpsDecimal(gps.GPSLongitude, gps.GPSLongitudeRef);
     if (lat != null && lon != null) {
       exif.GPSDecimal = { latitude: lat, longitude: lon };
+      const alt = finiteNumber(gps.GPSAltitude);
+      // GPSAltitudeRef 1 = below sea level.
+      if (alt != null) exif.GPSDecimal.altitude = finiteNumber(gps.GPSAltitudeRef) === 1 ? -alt : alt;
     }
+  }
+
+  const crop = deriveCropFactor(exif);
+  if (crop) {
+    exif.CropFactor = crop.cropFactor;
+    exif.CropFactorSource = crop.source;
+    if (crop.focalLength35mm != null) exif.FocalLength35mmEquivalent = crop.focalLength35mm;
   }
 
   if (budget.summarizedValues || budget.skippedEntries) {
