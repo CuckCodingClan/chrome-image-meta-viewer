@@ -1,6 +1,23 @@
 # Chrome Image Meta Viewer
 
-Chrome extension (MV3) that overlays image metadata (EXIF, source, dimensions) on web pages. Extracts images from page DOM including lazy-loaded and carousel images.
+Chrome extension (MV3) that lists every image on a page and shows its metadata — EXIF, XMP, IPTC,
+dimensions, file size, source — plus histogram, waveform and vectorscope scopes, false colour,
+focus peaking and alpha previews. Finds lazy-loaded, `srcset`, `<picture>`, CSS-background and
+carousel images; filter with fielded search (`camera:canon iso>800 w>2000`), multi-select, export
+a ZIP with metadata summaries. No build step, no tracking, no network calls besides fetching the
+images you inspect.
+
+## Install
+
+1. Clone or download this repository.
+2. Open `chrome://extensions`, enable **Developer mode**.
+3. **Load unpacked** and select the repository folder (the one containing `manifest.json`).
+4. Click the toolbar button on any page, or right-click an image → **View image metadata**.
+   Press `?` in the viewer for keyboard shortcuts.
+
+To update: `git pull`, then click **Reload** on the extension card and reload open pages.
+
+License: [MIT](LICENSE).
 
 ## Project Context
 
