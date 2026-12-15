@@ -282,6 +282,7 @@
   }
 
   global.ImageMetaPreviewModes = {
+    PREVIEW_MODES,
     createControls,
     getMode: () => selectedPreviewMode,
     setMode: (mode) => {

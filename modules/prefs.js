@@ -6,7 +6,7 @@
   const SEARCH_MODES = ["metadata", "filename", "path"];
   const FILTER_TYPES = ["jpeg", "png", "svg", "webp", "gif", "avif", "heif", "jxl", "bmp", "tiff", "ico"];
   const SCOPE_TYPES = ["histogram", "waveform", "vectorscope"];
-  const PREVIEW_MODES = ["normal", "falseColor", "peaking", "alpha"];
+  const PREVIEW_MODES = ["normal", "falseColor", "peaking", "alpha", "clipping"];
   const LIST_WIDTH_MIN = 220;
   const LIST_WIDTH_MAX = 640;
   const SEARCH_QUERY_MAX_LENGTH = 500;

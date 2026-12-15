@@ -109,3 +109,9 @@ test('late prefs keep fields the user changed before they arrived (R17)',()=>{
  const merged=P.mergeLatePrefs({listSortKey:'hue',listSearchQuery:'stored',listWidth:500},current,['listSearchQuery']);
  assert.equal(merged.listSortKey,'hue');assert.equal(merged.listSearchQuery,'abc');assert.equal(merged.listWidth,500);
 });
+
+test('clipping preview mode survives normalize (saved Clipping mode is restored)', () => {
+ assert.equal(P.normalize({previewMode:'clipping'}).previewMode,'clipping');
+ require('../modules/preview-modes.js');
+ assert.deepEqual([...P.PREVIEW_MODES],[...globalThis.ImageMetaPreviewModes.PREVIEW_MODES],'prefs accepts every preview mode');
+});
