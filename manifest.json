@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Image Metadata Viewer",
-  "version": "2612.2",
+  "version": "2612.3",
   "description": "View basic metadata and EXIF for images on a page.",
   "permissions": [
     "contextMenus",
