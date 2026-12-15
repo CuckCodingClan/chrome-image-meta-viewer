@@ -28,6 +28,7 @@
     { action: "focusSearch", keys: ["/", "Mod+F"], description: "Search the image list" },
     { action: "toggleVariants", keys: ["v"], description: "Show/hide smaller variants" },
     { action: "cycleSort", keys: ["s"], description: "Next sort key" },
+    { action: "reverseSort", keys: ["Shift+S"], description: "Reverse sort direction" },
     { action: "openImage", keys: ["o"], description: "Open image in a new tab" },
     { action: "copyUrl", keys: ["c"], description: "Copy image URL" },
     { action: "downloadVisible", keys: ["d"], description: "Download visible images as ZIP" },

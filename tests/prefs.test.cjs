@@ -17,7 +17,7 @@ test('normalize fills defaults for missing or garbage input',()=>{
 test('normalize keeps valid values',()=>{
  const raw={listSortKey:'hue',listSearchMode:'path',listSearchQuery:'  canon ',listTypeFilters:['png','jpeg'],showImageVariants:true,scopeType:'vectorscope',previewMode:'peaking',listWidth:400};
  const p=P.normalize(raw);
- assert.deepEqual(p,{...raw,listSearchQuery:'canon',listTypeFilters:['jpeg','png']});
+ assert.deepEqual(p,{...raw,listSortDirection:'default',listSearchQuery:'canon',listTypeFilters:['jpeg','png']});
 });
 test('normalize drops unknown sort keys, modes, scopes and filters',()=>{
  const p=P.normalize({listSortKey:'bogus',listSearchMode:'regex',scopeType:'parade',previewMode:'zebra',showImageVariants:'yes',listSearchQuery:7,listTypeFilters:['png','raw',3]});

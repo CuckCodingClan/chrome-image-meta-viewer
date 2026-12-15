@@ -7,6 +7,7 @@ let overlayLayer = null;
 let listEl = null;
 let listItemsEl = null;
 let sortSelectEl = null;
+let sortDirectionBtnEl = null;
 let filterBarEl = null;
 let searchInputEl = null;
 let searchModeSelectEl = null;
@@ -25,6 +26,8 @@ let listRenderToken = 0;
 let listHydrationToken = 0;
 let listColorHydrationToken = 0;
 let listSortKey = "fileName";
+// "default" (the key's natural direction), "asc" or "desc"; see compareListItems.
+let listSortDirection = "default";
 let listSearchQuery = "";
 let listSearchMode = "metadata";
 const FILTER_TYPES = ["jpeg", "png", "svg", "webp", "gif", "avif", "heif", "jxl", "bmp", "tiff", "ico"];
@@ -1596,57 +1599,90 @@ function getAspectRatioValue(width, height) {
   return longEdge / shortEdge;
 }
 
+// Natural direction per sort key; the direction toggle (listSortDirection
+// "asc"/"desc") overrides it, "default" keeps it. Rows without a value for the
+// key (unknown name, size, date, copyright, colour stats) stay at the end in
+// both directions.
+const SORT_NATURAL_DIRECTIONS = {
+  fileName: "asc",
+  fileSize: "desc",
+  longEdge: "desc",
+  aspectRatio: "desc",
+  brightness: "desc",
+  saturation: "desc",
+  hue: "asc",
+  date: "desc",
+  copyright: "asc"
+};
+
+function getNaturalSortDirection(key) {
+  return SORT_NATURAL_DIRECTIONS[key] || "asc";
+}
+
+function getEffectiveSortDirection(key = listSortKey, direction = listSortDirection) {
+  return direction === "asc" || direction === "desc" ? direction : getNaturalSortDirection(key);
+}
+
+// Sort value of an item for the current key: a number or string, or null when unknown.
+function getListSortValue(item, key) {
+  const meta = item.listMeta || {};
+  if (key === "fileSize") return toPositiveNumber(meta.fileSize) || null;
+  if (key === "longEdge") return Math.max(toPositiveNumber(meta.width), toPositiveNumber(meta.height)) || null;
+  if (key === "aspectRatio") return getAspectRatioValue(meta.width, meta.height) || null;
+  if (key === "date") return parseDateValue(meta.date) || null;
+  if (key === "copyright") {
+    const text = String(meta.copyright || "");
+    return text.trim() === "" ? null : text;
+  }
+  if (key === "brightness" || key === "saturation" || key === "hue") {
+    const value = Number(item.colorStats?.[key] ?? -1);
+    return Number.isFinite(value) && value >= 0 ? value : null;
+  }
+  return null;
+}
+
 function compareListItems(a, b) {
   const aUnknown = isUnknownFileName(a.fileName);
   const bUnknown = isUnknownFileName(b.fileName);
   if (aUnknown !== bUnknown) return aUnknown ? 1 : -1;
-
-  if (listSortKey === "fileSize") {
-    const aSize = toPositiveNumber(a.listMeta.fileSize);
-    const bSize = toPositiveNumber(b.listMeta.fileSize);
-    if (aSize !== bSize) return bSize - aSize;
-    return compareFileNames(a.fileName, b.fileName);
+  const sign = getEffectiveSortDirection() === "desc" ? -1 : 1;
+  if (listSortKey === "fileName" || !(listSortKey in SORT_NATURAL_DIRECTIONS)) {
+    return sign * compareFileNames(a.fileName, b.fileName);
   }
-  if (listSortKey === "longEdge") {
-    const aEdge = Math.max(toPositiveNumber(a.listMeta.width), toPositiveNumber(a.listMeta.height));
-    const bEdge = Math.max(toPositiveNumber(b.listMeta.width), toPositiveNumber(b.listMeta.height));
-    if (aEdge !== bEdge) return bEdge - aEdge;
-    return compareFileNames(a.fileName, b.fileName);
-  }
-  if (listSortKey === "aspectRatio") {
-    const aRatio = getAspectRatioValue(a.listMeta.width, a.listMeta.height);
-    const bRatio = getAspectRatioValue(b.listMeta.width, b.listMeta.height);
-    if (aRatio !== bRatio) return bRatio - aRatio;
-    return compareFileNames(a.fileName, b.fileName);
-  }
-  if (listSortKey === "date") {
-    const d = parseDateValue(b.listMeta.date) - parseDateValue(a.listMeta.date);
-    if (d !== 0) return d;
-    return compareFileNames(a.fileName, b.fileName);
-  }
-  if (listSortKey === "copyright") {
-    const aCopy = String(a.listMeta.copyright || "");
-    const bCopy = String(b.listMeta.copyright || "");
-    const aEmpty = aCopy.trim() === "";
-    const bEmpty = bCopy.trim() === "";
-    if (aEmpty !== bEmpty) return aEmpty ? 1 : -1;
-    const c = listCollator.compare(aCopy, bCopy);
-    if (c !== 0) return c;
-    return compareFileNames(a.fileName, b.fileName);
-  }
-  if (listSortKey === "brightness" || listSortKey === "saturation" || listSortKey === "hue") {
-    const aValue = Number(a.colorStats?.[listSortKey] ?? -1);
-    const bValue = Number(b.colorStats?.[listSortKey] ?? -1);
-    const aMissing = !Number.isFinite(aValue) || aValue < 0;
-    const bMissing = !Number.isFinite(bValue) || bValue < 0;
-    if (aMissing !== bMissing) return aMissing ? 1 : -1;
-    if (!aMissing && aValue !== bValue) {
-      if (listSortKey === "hue") return aValue - bValue;
-      return bValue - aValue;
-    }
-    return compareFileNames(a.fileName, b.fileName);
+  const aValue = getListSortValue(a, listSortKey);
+  const bValue = getListSortValue(b, listSortKey);
+  if ((aValue === null) !== (bValue === null)) return aValue === null ? 1 : -1;
+  if (aValue !== null && aValue !== bValue) {
+    const c = typeof aValue === "string" ? listCollator.compare(aValue, bValue) : aValue - bValue;
+    if (c !== 0) return sign * c;
   }
   return compareFileNames(a.fileName, b.fileName);
+}
+
+// Flips the current direction. Flipping back to the key's natural direction
+// stores "default" again, so a later key change keeps natural defaults.
+function nextSortDirection(key, direction) {
+  const effective = getEffectiveSortDirection(key, direction);
+  const flipped = effective === "asc" ? "desc" : "asc";
+  return flipped === getNaturalSortDirection(key) ? "default" : flipped;
+}
+
+function updateSortDirectionButton() {
+  if (!sortDirectionBtnEl) return;
+  const descending = getEffectiveSortDirection() === "desc";
+  sortDirectionBtnEl.textContent = descending ? "\u2193" : "\u2191";
+  sortDirectionBtnEl.dataset.direction = descending ? "desc" : "asc";
+  const label = descending ? "Sorted descending; click for ascending (Shift+S)" : "Sorted ascending; click for descending (Shift+S)";
+  sortDirectionBtnEl.title = label;
+  sortDirectionBtnEl.setAttribute("aria-label", descending ? "Sort descending" : "Sort ascending");
+}
+
+function reverseListSort() {
+  listSortDirection = nextSortDirection(listSortKey, listSortDirection);
+  updateSortDirectionButton();
+  if (listEl) renderList(lastScannedImages, selectedImageSrc);
+  schedulePrefsSave();
+  return getEffectiveSortDirection();
 }
 
 function applyListSortAndFilter(items) {
@@ -2708,6 +2744,7 @@ function closeOverlay() {
       listEl = null;
       listItemsEl = null;
       sortSelectEl = null;
+      sortDirectionBtnEl = null;
       filterBarEl = null;
       searchInputEl = null;
       searchModeSelectEl = null;
@@ -2896,10 +2933,23 @@ function openOverlay(initialSelectedSrc) {
   sortSelectEl.value = listSortKey;
   sortSelectEl.addEventListener("change", () => {
     listSortKey = sortSelectEl.value || "fileName";
+    // A new key starts in its natural direction (names A-Z, sizes largest first).
+    listSortDirection = "default";
+    updateSortDirectionButton();
     renderList(lastScannedImages, selectedImageSrc);
   });
+  sortDirectionBtnEl = document.createElement("button");
+  sortDirectionBtnEl.type = "button";
+  sortDirectionBtnEl.className = "imv-btn imv-list-sort-dir";
+  sortDirectionBtnEl.addEventListener("click", (event) => {
+    // The label wraps the button; keep the click from also focusing the select.
+    event.preventDefault();
+    reverseListSort();
+  });
+  updateSortDirectionButton();
   sortWrap.appendChild(sortLabel);
   sortWrap.appendChild(sortSelectEl);
+  sortWrap.appendChild(sortDirectionBtnEl);
 
   const searchWrap = document.createElement("label");
   searchWrap.className = "imv-list-search";
@@ -3144,6 +3194,7 @@ let imvPrefsCloseSnapshot = null;
 function collectPrefs() {
   return {
     listSortKey,
+    listSortDirection,
     listSearchMode,
     listSearchQuery: searchInputEl ? String(searchInputEl.value || "") : listSearchQuery,
     listTypeFilters: savedTypeFilters || Array.from(listTypeFilters),
@@ -3176,6 +3227,7 @@ function rememberTypeFilters(exclusive) {
 
 function applyPrefsToState(prefs) {
   listSortKey = prefs.listSortKey;
+  listSortDirection = prefs.listSortDirection || "default";
   listSearchMode = prefs.listSearchMode;
   listSearchQuery = prefs.listSearchQuery.trim().toLowerCase();
   savedSearchQueryText = prefs.listSearchQuery;
@@ -3269,6 +3321,7 @@ function applyLatePrefs(prefs) {
   const typedQuery = searchInputEl ? String(searchInputEl.value || "") : null;
   applyPrefsToState(merged);
   if (sortSelectEl) sortSelectEl.value = listSortKey;
+  updateSortDirectionButton();
   if (searchModeSelectEl && searchModeSelectEl.value !== listSearchMode) {
     searchModeSelectEl.value = listSearchMode;
     searchModeSelectEl.dispatchEvent(new Event("change"));
@@ -3422,6 +3475,13 @@ function cycleSortShortcut() {
   return true;
 }
 
+function reverseSortShortcut() {
+  if (!sortSelectEl) return false;
+  const direction = reverseListSort();
+  setStatusMessage(`Sort: ${sortSelectEl.selectedOptions?.[0]?.textContent || listSortKey}, ${direction === "desc" ? "descending" : "ascending"}`);
+  return true;
+}
+
 function toggleVariantsShortcut() {
   if (!showVariantsToggleEl) return false;
   showVariantsToggleEl.checked = !showVariantsToggleEl.checked;
@@ -3497,6 +3557,7 @@ function runShortcutAction(action, event) {
     case "focusSearch": return focusSearchShortcut();
     case "toggleVariants": return toggleVariantsShortcut();
     case "cycleSort": return cycleSortShortcut();
+    case "reverseSort": return reverseSortShortcut();
     case "openImage": return openCurrentImageShortcut();
     case "copyUrl": return copyCurrentUrlShortcut();
     case "downloadVisible": downloadAllImages(); return true;

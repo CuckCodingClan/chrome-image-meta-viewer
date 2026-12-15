@@ -1,6 +1,8 @@
 (function attachImageMetaPrefs(globalScope) {
   const PREFS_KEY = "imvPrefs";
   const SORT_KEYS = ["fileName", "fileSize", "longEdge", "aspectRatio", "brightness", "saturation", "hue", "date", "copyright"];
+  // "default" = the sort key's natural direction (names A-Z, sizes largest first, ...).
+  const SORT_DIRECTIONS = ["default", "asc", "desc"];
   const SEARCH_MODES = ["metadata", "filename", "path"];
   const FILTER_TYPES = ["jpeg", "png", "svg", "webp", "gif", "avif", "heif", "jxl", "bmp", "tiff", "ico"];
   const SCOPE_TYPES = ["histogram", "waveform", "vectorscope"];
@@ -11,6 +13,7 @@
 
   const DEFAULTS = Object.freeze({
     listSortKey: "fileName",
+    listSortDirection: "default",
     listSearchMode: "metadata",
     listSearchQuery: "",
     listTypeFilters: Object.freeze(FILTER_TYPES.slice()),
@@ -42,6 +45,7 @@
     const src = raw && typeof raw === "object" && !Array.isArray(raw) ? raw : {};
     return {
       listSortKey: pick(src.listSortKey, SORT_KEYS, DEFAULTS.listSortKey),
+      listSortDirection: pick(src.listSortDirection, SORT_DIRECTIONS, DEFAULTS.listSortDirection),
       listSearchMode: pick(src.listSearchMode, SEARCH_MODES, DEFAULTS.listSearchMode),
       listSearchQuery: typeof src.listSearchQuery === "string"
         ? src.listSearchQuery.trim().slice(0, SEARCH_QUERY_MAX_LENGTH)
@@ -155,6 +159,7 @@
     PREFS_KEY,
     DEFAULTS,
     SORT_KEYS,
+    SORT_DIRECTIONS,
     SEARCH_MODES,
     FILTER_TYPES,
     SCOPE_TYPES,

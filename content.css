@@ -103,7 +103,7 @@
 }
 .imv-list-sort {
   display: grid;
-  grid-template-columns: auto 1fr;
+  grid-template-columns: auto minmax(0, 1fr) auto;
   gap: 8px;
   align-items: center;
   font-size: 11px;
@@ -117,6 +117,17 @@
   color: var(--imv-color-text);
   font-size: 12px;
   padding: 4px 8px;
+}
+.imv-list-sort-dir {
+  width: 28px;
+  height: 26px;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 6px;
+  font-size: 13px;
+  line-height: 1;
 }
 .imv-list-search {
   display: block;

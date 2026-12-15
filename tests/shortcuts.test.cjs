@@ -32,7 +32,7 @@ test('shift distinguishes letter actions regardless of reported case', () => {
   assert.equal(resolveShortcut(ev('P', { shiftKey: true })), 'prevPreviewMode');
   assert.equal(resolveShortcut(ev('v')), 'toggleVariants');
   assert.equal(resolveShortcut(ev('s')), 'cycleSort');
-  assert.equal(resolveShortcut(ev('S', { shiftKey: true })), null); // no sort direction exists
+  assert.equal(resolveShortcut(ev('S', { shiftKey: true })), 'reverseSort');
   assert.equal(resolveShortcut(ev('o')), 'openImage');
   assert.equal(resolveShortcut(ev('c')), 'copyUrl');
   assert.equal(resolveShortcut(ev('d')), 'downloadVisible');
