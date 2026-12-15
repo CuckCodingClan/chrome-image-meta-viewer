@@ -6,7 +6,8 @@ const { createDocument, FakeEvent } = require('./fake-dom.cjs');
 
 const MODULES = ['modules/shared.js', 'modules/scanner.js', 'modules/prefs.js', 'modules/search-query.js',
   'modules/selection.js', 'modules/shortcuts.js', 'modules/overlay-host.js', 'modules/export-progress.js',
-  'modules/color-stats.js', 'content.js'];
+  'modules/color-stats.js',
+  'modules/photo-fields.js', 'content.js'];
 
 // options.sendMessage(msg) -> promise; options.storage -> chrome.storage.local-like; options.images -> scan result.
 function loadContent(options = {}) {

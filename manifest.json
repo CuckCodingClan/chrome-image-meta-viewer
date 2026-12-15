@@ -37,6 +37,7 @@
         "modules/overlay-host.js",
         "modules/export-progress.js",
         "modules/color-stats.js",
+        "modules/photo-fields.js",
         "content.js"
       ],
       "run_at": "document_idle"
