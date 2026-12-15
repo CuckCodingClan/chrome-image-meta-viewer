@@ -16,7 +16,9 @@
   --imv-color-shadow: rgba(0, 0, 0, 0.6);
   --imv-color-primary-ring: rgba(194, 200, 208, 0.24);
 }
-#imv-overlay-root { position: fixed; inset: 0; z-index: 2147483647; font-family: system-ui, sans-serif; }
+/* The overlay has one (dark) theme: native selects, checkboxes, option popups
+   and scrollbars follow it instead of rendering light. */
+#imv-overlay-root { position: fixed; inset: 0; z-index: 2147483647; font-family: system-ui, sans-serif; color-scheme: dark; accent-color: var(--imv-color-primary); }
 #imv-overlay-root :is(button, input, select, textarea) { font-family: inherit; }
 #imv-overlay-root * { box-sizing: border-box; }
 .imv-backdrop {
@@ -109,18 +111,30 @@
   font-size: 11px;
   color: var(--imv-color-secondary);
 }
-.imv-list-sort-select {
+/* Selects match the search input: same border, surface, padding and focus ring. */
+.imv-list-sort-select,
+.imv-list-search-mode {
   min-width: 0;
+  height: 28px;
   border: 1px solid var(--imv-color-border);
   border-radius: 6px;
-  background: var(--imv-color-surface);
+  background-color: var(--imv-color-surface);
   color: var(--imv-color-text);
   font-size: 12px;
-  padding: 4px 8px;
+  padding: 0 8px;
+  cursor: pointer;
+}
+#imv-overlay-root option { background-color: var(--imv-color-surface); color: var(--imv-color-text); }
+.imv-list-sort-select:focus,
+.imv-list-search-mode:focus,
+.imv-list-sort-dir:focus-visible {
+  outline: none;
+  border-color: var(--imv-color-primary);
+  box-shadow: 0 0 0 1px var(--imv-color-primary-ring);
 }
 .imv-list-sort-dir {
   width: 28px;
-  height: 26px;
+  height: 28px;
   padding: 0;
   display: inline-flex;
   align-items: center;
@@ -149,21 +163,9 @@
   gap: 6px;
   align-items: center;
 }
-.imv-list-search-mode {
-  border: 1px solid var(--imv-color-border);
-  border-radius: 6px;
-  background: var(--imv-color-surface);
-  color: var(--imv-color-text);
-  font-size: 12px;
-  padding: 6px 8px;
-}
-.imv-list-search-mode:focus {
-  outline: none;
-  border-color: var(--imv-color-primary);
-  box-shadow: 0 0 0 1px var(--imv-color-primary-ring);
-}
 .imv-list-search-input {
   width: 100%;
+  height: 28px;
   min-width: 0;
   border: 1px solid var(--imv-color-border);
   border-radius: 6px;
