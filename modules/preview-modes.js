@@ -4,7 +4,7 @@
 
   const readbackCanvases = new WeakMap();
 
-  const PREVIEW_MODES = ["normal", "falseColor", "peaking", "alpha"];
+  const PREVIEW_MODES = ["normal", "falseColor", "peaking", "alpha", "clipping"];
   const PREVIEW_PEAKING_COLORS = {
     yellow: { label: "Yellow", rgb: [255, 220, 20] },
     red: { label: "Red", rgb: [255, 72, 52] },
@@ -45,6 +45,37 @@
     out[offset + 2] = fallback;
   }
 
+  // Clipping overlay: same thresholds as the histogram indicators. Blown =
+  // any channel >= CLIP_HIGHLIGHT_MIN, crushed = all channels <= CLIP_SHADOW_MAX.
+  // Static colours (no pulse); other pixels pass through unchanged.
+  const CLIP_SHADOW_MAX = 1;
+  const CLIP_HIGHLIGHT_MIN = 254;
+  const CLIP_HIGHLIGHT_RGB = [255, 0, 0];
+  const CLIP_SHADOW_RGB = [0, 80, 255];
+
+  // Paints clipped pixels in place (RGBA bytes); returns [blown, crushed] counts.
+  function applyClippingOverlay(data) {
+    let blown = 0;
+    let crushed = 0;
+    for (let i = 0; i < data.length; i += 4) {
+      const r = data[i];
+      const g = data[i + 1];
+      const b = data[i + 2];
+      if (r >= CLIP_HIGHLIGHT_MIN || g >= CLIP_HIGHLIGHT_MIN || b >= CLIP_HIGHLIGHT_MIN) {
+        data[i] = CLIP_HIGHLIGHT_RGB[0];
+        data[i + 1] = CLIP_HIGHLIGHT_RGB[1];
+        data[i + 2] = CLIP_HIGHLIGHT_RGB[2];
+        blown += 1;
+      } else if (r <= CLIP_SHADOW_MAX && g <= CLIP_SHADOW_MAX && b <= CLIP_SHADOW_MAX) {
+        data[i] = CLIP_SHADOW_RGB[0];
+        data[i + 1] = CLIP_SHADOW_RGB[1];
+        data[i + 2] = CLIP_SHADOW_RGB[2];
+        crushed += 1;
+      }
+    }
+    return [blown, crushed];
+  }
+
   const falseColorScratch = [0, 0, 0];
   function getFalseColorRgb(luma) {
     writeFalseColorRgb(luma, falseColorScratch, 0);
@@ -55,6 +86,7 @@
     if (mode === "falseColor") return "False Color";
     if (mode === "peaking") return "Focus Peaking";
     if (mode === "alpha") return "Alpha";
+    if (mode === "clipping") return "Clipping";
     return "Normal";
   }
 
@@ -132,6 +164,12 @@
         data[i + 2] = alpha;
         data[i + 3] = 255;
       }
+      ctx.putImageData(img, 0, 0);
+      return true;
+    }
+
+    if (mode === "clipping") {
+      applyClippingOverlay(data);
       ctx.putImageData(img, 0, 0);
       return true;
     }
@@ -252,6 +290,7 @@
     getModeLabel: () => getModeLabel(selectedPreviewMode),
     isAlphaMode: () => selectedPreviewMode === "alpha",
     getFalseColorRgb,
+    applyClippingOverlay,
     getLastRenderError: () => lastRenderError,
     renderToCanvas
   };

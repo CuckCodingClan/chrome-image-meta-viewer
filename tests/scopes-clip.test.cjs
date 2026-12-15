@@ -162,3 +162,57 @@ test('indicators hide for waveform/vectorscope and when pixels are unavailable',
   h.api.clearScopeCanvas(h.canvas);
   assert.equal(els.shadows.hidden, true);
 });
+
+// Item 2 -------------------------------------------------------------------
+function loadPreview(pixels, w, h) {
+  let output = null;
+  const readCtx = { drawImage() {}, getImageData: () => ({ data: new Uint8ClampedArray(pixels) }) };
+  const context = vm.createContext({ document: { createElement: () => ({ getContext: () => readCtx }) } });
+  vm.runInContext(fs.readFileSync(path.join(__dirname, '../modules/preview-modes.js'), 'utf8'), context);
+  const api = context.ImageMetaPreviewModes;
+  const canvas = { getContext: () => ({ clearRect() {}, drawImage() {}, putImageData(img) { output = img.data; } }) };
+  return { api, render() { const ok = api.renderToCanvas({ naturalWidth: w, naturalHeight: h }, canvas); return { ok, output }; } };
+}
+
+test('clipping preview paints blown red and crushed blue, leaves the rest untouched', () => {
+  const px = [
+    255, 10, 10, 255,   // R blown
+    10, 254, 10, 200,   // G at threshold, alpha kept
+    10, 10, 253, 255,   // just below: untouched
+    1, 1, 1, 255,       // crushed
+    0, 0, 2, 255,       // one channel above: untouched
+    0, 0, 0, 0,         // transparent black: painted, alpha stays 0
+    120, 130, 140, 255  // midtone
+  ];
+  const f = loadPreview(px, 7, 1);
+  f.api.setMode('clipping');
+  assert.equal(f.api.getMode(), 'clipping');
+  assert.equal(f.api.getModeLabel(), 'Clipping');
+  const { ok, output } = f.render();
+  assert.equal(ok, true);
+  assert.deepEqual([...output], [
+    255, 0, 0, 255,
+    255, 0, 0, 200,
+    10, 10, 253, 255,
+    0, 80, 255, 255,
+    0, 0, 2, 255,
+    0, 80, 255, 0,
+    120, 130, 140, 255
+  ]);
+  assert.deepEqual([...f.api.applyClippingOverlay(new Uint8ClampedArray(px))], [2, 2]);
+});
+
+test('clipping mode gets a toolbar button, so the preview shortcut cycle includes it', () => {
+  const made = [];
+  const el = (tag) => {
+    const node = { tag, children: [], classList: { toggle() {}, remove() {} }, style: { setProperty() {} },
+      setAttribute() {}, addEventListener() {}, appendChild(c) { this.children.push(c); return c; },
+      querySelectorAll: () => [] };
+    made.push(node);
+    return node;
+  };
+  const f = loadPreview([], 1, 1);
+  f.api.createControls({ createElement: el }, null, () => {});
+  const labels = made.filter((n) => /imv-preview-mode-btn/.test(n.className || '')).map((n) => n.textContent);
+  assert.deepEqual(labels, ['Normal', 'False Color', 'Focus Peaking', 'Alpha', 'Clipping']);
+});
