@@ -466,55 +466,6 @@ async function getColorStatsForImage(srcUrl) {
   return promise;
 }
 
-function normalizeExifColorSpace(value) {
-  return shared.normalizeExifColorSpace(value);
-}
-
-function normalizeExifCompression(value) {
-  return shared.normalizeExifCompression(value);
-}
-
-function formatExposureTime(value) {
-  if (value == null || value === "") return "";
-  const n = Number(value);
-  if (!Number.isFinite(n) || n <= 0) return String(value);
-
-  if (n < 1) {
-    const denom = Math.round(1 / n);
-    if (denom > 0) return `1/${denom}s`;
-  }
-
-  return `${n}s`;
-}
-
-function formatAperture(value) {
-  if (value == null || value === "") return "--";
-  const n = Number(value);
-  if (!Number.isFinite(n) || n <= 0) return `f/${String(value)}`;
-  return `f/${n}`;
-}
-
-function formatIso(value) {
-  if (value == null || value === "") return "--";
-  const v = Array.isArray(value) ? value[0] : value;
-  return `ISO ${v}`;
-}
-
-function formatAwb(value) {
-  if (value == null || value === "") return "--";
-  if (value === 0) return "AWB";
-  if (value === 1) return "MWB";
-  return "WB";
-}
-
-function formatFocal(value) {
-  if (value == null || value === "") return "--";
-  const v = Array.isArray(value) ? value[0] : value;
-  const n = Number(v);
-  if (!Number.isFinite(n) || n <= 0) return `${v}`;
-  return `${n}mm`;
-}
-
 function toPositiveNumber(value) {
   return Math.max(0, Number(value) || 0);
 }
@@ -570,167 +521,95 @@ function formatFileSize(bytes) {
   return `${shared.formatNumber(gb, 2, 2)} GB`;
 }
 
-function createCaptureExifCard(exif) {
-  const hasValue = (v) => v != null && v !== "";
-  const cameraItems = [];
-  if (hasValue(exif.FNumber)) cameraItems.push({ label: "Aperture", value: formatAperture(exif.FNumber) });
-  if (hasValue(exif.ExposureTime)) cameraItems.push({ label: "Shutter", value: formatExposureTime(exif.ExposureTime) });
-  if (hasValue(exif.FocalLength)) cameraItems.push({ label: "Focal", value: formatFocal(exif.FocalLength) });
-  if (hasValue(exif.ISOSpeedRatings)) cameraItems.push({ label: "ISO", value: formatIso(exif.ISOSpeedRatings) });
-  if (hasValue(exif.WhiteBalance)) cameraItems.push({ label: "WB", value: formatAwb(exif.WhiteBalance) });
-
-  const exifEntries = buildExifPanelData(exif);
-  const exifKeys = Object.keys(exifEntries);
-  if (!cameraItems.length && !exifKeys.length) return null;
-
-  const card = document.createElement("section");
-  card.className = "imv-section-card imv-capture-card";
-
-  const heading = document.createElement("h3");
-  heading.className = "imv-section-title";
-  heading.textContent = "Capture & EXIF";
-  card.appendChild(heading);
-
-  if (cameraItems.length) {
-    const strip = document.createElement("div");
-    strip.className = "imv-capture-strip";
-    for (const item of cameraItems) {
-      const chip = document.createElement("div");
-      chip.className = "imv-capture-chip";
-      const label = document.createElement("div");
-      label.className = "imv-capture-chip-label";
-      label.textContent = item.label;
-      const value = document.createElement("div");
-      value.className = "imv-capture-chip-value";
-      value.textContent = item.value;
-      chip.appendChild(label);
-      chip.appendChild(value);
-      strip.appendChild(chip);
-    }
-    card.appendChild(strip);
-  }
-
-  if (exifKeys.length) {
-    const exifWrap = document.createElement("div");
-    exifWrap.className = "imv-capture-exif";
-    const list = document.createElement("div");
-    list.className = "imv-kv-list";
-    for (const key of exifKeys) {
-      const row = document.createElement("div");
-      row.className = "imv-kv-row";
-      const k = document.createElement("div");
-      k.className = "imv-kv-key";
-      k.textContent = key;
-      const v = document.createElement("div");
-      v.className = "imv-kv-value";
-      v.textContent = exifEntries[key];
-      row.appendChild(k);
-      row.appendChild(v);
-      list.appendChild(row);
-    }
-    exifWrap.appendChild(list);
-    card.appendChild(exifWrap);
-  }
-
-  return card;
-}
-
 function createKeyValueSection(title, entries) {
   return shared.createKeyValueSection(document, title, entries, "imv-");
 }
 
-// EXIF panel customization:
-// Add/remove/reorder items in this list to control the panel.
-const EXIF_PANEL_FIELDS = [
-  { key: "DateTimeOriginal", label: "Date" },
-  { key: "Orientation", label: "Orientation" },
-  { key: "Make", label: "Make" },
-  { key: "Model", label: "Model" },
-  { key: "LensModel", label: "Lens" },
-  { key: "BodySerialNumber", label: "Camera Serial" },
-  { key: "LensSerialNumber", label: "Lens Serial" },
-  { key: "ColorSpace", label: "Color Space" },
-  { key: "Compression", label: "Compression" },
-  { key: "Copyright", label: "Copyright" },
-  { key: "Artist", label: "Artist" },
-  { key: "Software", label: "Software" },
-  { key: "GPSDecimal", label: "GPS" }
-];
-
-function formatExifFieldValue(key, value) {
-  if (value == null || value === "") return "";
-  if (key === "FNumber") return formatAperture(value);
-  if (key === "FocalLength") return formatFocal(value);
-  if (key === "ExposureTime") return formatExposureTime(value);
-  if (key === "ColorSpace") return normalizeExifColorSpace(value);
-  if (key === "Compression") return normalizeExifCompression(value);
-  if (key === "GPSDecimal") {
-    if (value && value.latitude != null && value.longitude != null) {
-      return `${value.latitude}, ${value.longitude}`;
+// One key/value row from a photo-fields row descriptor { key, label, value, copyValue, link, chips, title }.
+// data-key keeps the stable field key; data-copy-value is what click-to-copy puts on the clipboard.
+function createPhotoRow(item) {
+  const row = document.createElement("div");
+  row.className = "imv-kv-row";
+  row.dataset.key = item.key;
+  row.dataset.copyValue = item.copyValue || item.value;
+  const keyEl = document.createElement("div");
+  keyEl.className = "imv-kv-key";
+  keyEl.textContent = item.label;
+  const valueEl = document.createElement("div");
+  valueEl.className = "imv-kv-value";
+  if (item.chips?.length) {
+    valueEl.classList.add("imv-chip-list");
+    for (const word of item.chips) {
+      const chip = document.createElement("span");
+      chip.className = "imv-chip";
+      chip.textContent = word;
+      valueEl.appendChild(chip);
     }
-    return "";
+  } else {
+    const text = document.createElement("span");
+    text.className = "imv-kv-text";
+    text.textContent = item.value;
+    valueEl.appendChild(text);
   }
-  return value;
-}
-
-function buildExifPanelData(exif) {
-  const out = {};
-  for (const field of EXIF_PANEL_FIELDS) {
-    const raw = exif?.[field.key];
-    const formatted = formatExifFieldValue(field.key, raw);
-    if (formatted == null || formatted === "") continue;
-    out[field.label] = formatted;
+  if (item.title) {
+    valueEl.title = item.title;
+    valueEl.setAttribute("aria-label", `${item.value} (${item.title})`);
   }
-  return out;
+  if (item.link?.href) {
+    const link = document.createElement("a");
+    // imv-link-value: the row's click-to-copy handler leaves link clicks alone.
+    link.className = "imv-map-link imv-link-value";
+    link.href = item.link.href;
+    link.target = "_blank";
+    link.rel = "noopener";
+    link.setAttribute("target", "_blank");
+    link.setAttribute("rel", "noopener");
+    link.textContent = item.link.text || "Open";
+    valueEl.appendChild(link);
+  }
+  row.appendChild(keyEl);
+  row.appendChild(valueEl);
+  return row;
 }
 
-function extractRightsFields(imageInfo) {
-  const out = {};
-  const setIf = (key, value) => {
-    if (value == null || value === "") return;
-    out[key] = value;
-  };
-  const addFields = (prefix, fields) => {
-    if (!fields || typeof fields !== "object") return;
-    setIf(`${prefix} Title`, fields.title);
-    setIf(`${prefix} Description`, fields.description);
-    setIf(`${prefix} Creator`, fields.creator);
-    setIf(`${prefix} Rights`, fields.rights);
-    setIf(`${prefix} Keywords`, fields.keywords);
-  };
-  addFields("XMP", imageInfo?.xmpFields);
-  addFields("IPTC", imageInfo?.iptcFields);
-  return out;
+function createPhotoSection(title, rows, className) {
+  const card = document.createElement("section");
+  card.className = "imv-section-card";
+  if (className) card.classList.add(className);
+  const heading = document.createElement("h3");
+  heading.className = "imv-section-title";
+  heading.textContent = title;
+  card.appendChild(heading);
+  const list = document.createElement("div");
+  list.className = "imv-kv-list";
+  for (const item of rows) list.appendChild(createPhotoRow(item));
+  card.appendChild(list);
+  return card;
 }
 
-function buildDevelopAdjustmentsSection(imageInfo) {
-  const develop = imageInfo?.xmpFields?.develop;
-  if (!develop || typeof develop !== "object") return null;
-  const entries = {
-    processVersion: develop.processVersion,
-    profile: develop.profile,
-    whiteBalance: develop.whiteBalance,
-    temperature: develop.temperature,
-    tint: develop.tint,
-    exposure: develop.exposure,
-    contrast: develop.contrast,
-    highlights: develop.highlights,
-    shadows: develop.shadows,
-    whites: develop.whites,
-    blacks: develop.blacks,
-    clarity: develop.clarity,
-    texture: develop.texture,
-    dehaze: develop.dehaze,
-    vibrance: develop.vibrance,
-    saturation: develop.saturation,
-    sharpening: develop.sharpening,
-    noiseReduction: develop.noiseReduction,
-    colorNoiseReduction: develop.colorNoiseReduction,
-    toneCurveName: develop.toneCurveName
-  };
-  const hasAny = Object.values(entries).some((v) => v != null && v !== "");
-  if (!hasAny) return null;
-  return createKeyValueSection("Develop Adjustments", entries);
+// Compact summary at the top of the details; a file without camera EXIF gets one muted line
+// instead of empty camera/exposure sections. Returns null when there is nothing to show.
+function createPhotoSummaryCard(details) {
+  if (!details.summary.length && details.hasCameraData) return null;
+  const card = document.createElement("section");
+  card.className = "imv-section-card imv-photo-summary";
+  const heading = document.createElement("h3");
+  heading.className = "imv-section-title";
+  heading.textContent = "Summary";
+  card.appendChild(heading);
+  if (!details.hasCameraData) {
+    const note = document.createElement("div");
+    note.className = "imv-empty-note imv-no-camera-note";
+    note.textContent = "No camera metadata in this file";
+    card.appendChild(note);
+  }
+  if (details.summary.length) {
+    const list = document.createElement("div");
+    list.className = "imv-kv-list";
+    for (const item of details.summary) list.appendChild(createPhotoRow(item));
+    card.appendChild(list);
+  }
+  return card;
 }
 
 function formatPercent(value) {
@@ -1974,17 +1853,25 @@ function renderMetadata(img, meta) {
   if (createdScopeCard) {
     scopeColumn.appendChild(createdScopeCard);
   }
+  const photoFields = globalThis.ImageMetaPhotoFields;
+  const photoDetails = photoFields.buildPhotoDetails(meta);
+  const summaryCard = createPhotoSummaryCard(photoDetails);
+  if (summaryCard) scopeColumn.appendChild(summaryCard);
+
+  // Capture time lives in the summary; the Image card only names a server date as such.
   const detailDate = shared.toListMetadata(meta);
-  const imageSection = createKeyValueSection("Image", {
-    fileName: getFileName(img.src),
-    alt: img.alt || "",
-    host: getSourceHost(img.src),
-    sourceUrl: img.src,
-    dimensions: `${resolvedWidth} x ${resolvedHeight}`,
-    aspectRatio: formatAspectRatio(resolvedWidth, resolvedHeight),
-    [detailDate.dateSource === "http" ? "File modified (server)" : "Captured"]: detailDate.date
-  });
-  imageSection.classList.add("imv-image-section");
+  const imageRows = [
+    { key: "fileName", label: "File name", value: getFileName(img.src) },
+    { key: "alt", label: "Alt text", value: img.alt || "" },
+    { key: "host", label: "Host", value: getSourceHost(img.src) },
+    { key: "sourceUrl", label: "Source URL", value: img.src },
+    { key: "dimensions", label: "Dimensions", value: resolvedWidth && resolvedHeight ? `${resolvedWidth} × ${resolvedHeight}` : "" },
+    { key: "megapixels", label: "Megapixels", value: photoFields.formatMegapixels(resolvedWidth, resolvedHeight) },
+    { key: "aspectRatio", label: "Aspect ratio", value: formatAspectRatio(resolvedWidth, resolvedHeight) },
+    { key: "fileSize", label: "File size", value: formatFileSize(meta.fetchInfo?.contentLength) },
+    { key: "fileModified", label: "File modified (server)", value: detailDate.dateSource === "http" ? detailDate.date : "" }
+  ].filter((row) => row.value);
+  const imageSection = createPhotoSection("Image", imageRows, "imv-image-section");
   const hostValueEl = imageSection.querySelector('.imv-kv-row[data-key="host"] .imv-kv-value');
   const sourceUrlValueEl = imageSection.querySelector('.imv-kv-row[data-key="sourceUrl"] .imv-kv-value');
   let sourceOrigin = "";
@@ -2024,48 +1911,9 @@ function renderMetadata(img, meta) {
   const stack = document.createElement("div");
   stack.className = "imv-section-stack";
 
-  const captureExifCard = createCaptureExifCard(exif);
-  if (captureExifCard) stack.appendChild(captureExifCard);
-
-  stack.appendChild(
-    createKeyValueSection("Image Technical", {
-      format: imageInfo.format,
-      width: imageInfo.width || exif.ImageWidth || exif.PixelXDimension,
-      height: imageInfo.height || exif.ImageLength || exif.PixelYDimension,
-      bitDepth: imageInfo.bitDepth || exif.BitsPerSample,
-      bitDepthPerChannel: imageInfo.bitDepthPerChannel,
-      channels: imageInfo.channels || exif.SamplesPerPixel,
-      colorSpace: normalizeExifColorSpace(exif.ColorSpace),
-      colorPrimaries: imageInfo.colorPrimaries,
-      colorTransfer: imageInfo.colorTransfer,
-      colorMode: imageInfo.colorMode,
-      samplesPerPixel: exif.SamplesPerPixel,
-      compression: imageInfo.compression || normalizeExifCompression(exif.Compression),
-      orientation: exif.Orientation || imageInfo.orientation,
-      progressive: imageInfo.progressive,
-      alpha: imageInfo.alpha,
-      alphaPremultiplied: imageInfo.alphaPremultiplied,
-      animation: imageInfo.animation,
-      animationFrames: imageInfo.animationFrames,
-      animationDurationMs: imageInfo.animationDurationMs,
-      animationLoop: imageInfo.animationLoop,
-      dpi: imageInfo.dpi,
-      colorProfile: imageInfo.colorProfile,
-      colorProfileName: imageInfo.colorProfileName,
-      embeddedExif: imageInfo.exif,
-      embeddedXmp: imageInfo.xmp,
-      embeddedIptc: imageInfo.iptc,
-      jpegSubsampling: imageInfo.jpegSubsampling || exif.YCbCrSubSampling,
-      quantizationTables: imageInfo.quantizationTables,
-      planarConfiguration: exif.PlanarConfiguration,
-      yCbCrPositioning: exif.YCbCrPositioning,
-      interlace: imageInfo.interlace,
-      ...extractRightsFields(imageInfo)
-    })
-  );
-
-  const developSection = buildDevelopAdjustmentsSection(imageInfo);
-  if (developSection) stack.appendChild(developSection);
+  for (const section of photoDetails.sections) {
+    stack.appendChild(createPhotoSection(section.title, section.rows, `imv-photo-${section.id}`));
+  }
 
   const analysisCard = createImageAnalysisCard();
   stack.appendChild(analysisCard.card);
@@ -2099,10 +1947,11 @@ function renderMetadata(img, meta) {
   }
   syncFullscreenOverlay(preview.src, preview.alt, scopeCanvas);
   attachDetailWheelSwitch([previewCanvas, createdScopeCard, scopeCanvas]);
-  markCopyableKvRows(layout);
 
   previewCard.appendChild(previewContent);
   layout.appendChild(previewCard);
+  // After assembly: marking the still-empty layout used to leave every detail row uncopyable.
+  markCopyableKvRows(layout);
   detailsEl.appendChild(layout);
 }
 
@@ -2708,7 +2557,8 @@ async function onDetailsKvCopy(event) {
     event.preventDefault();
   }
   const key = row.querySelector(".imv-kv-key")?.textContent || "";
-  const value = row.querySelector(".imv-kv-value")?.textContent || "";
+  // Photo rows carry the exact copy text (e.g. "48.208200, 16.373800" for a Location row with a map link).
+  const value = row.dataset.copyValue ?? (row.querySelector(".imv-kv-value")?.textContent || "");
   const copied = await copyTextToClipboard(value);
   setStatusMessage(copied ? `Copied ${key || "value"}` : `Could not copy ${key || "value"}`);
   if (!copied) return;

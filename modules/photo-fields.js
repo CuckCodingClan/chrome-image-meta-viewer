@@ -245,6 +245,8 @@
     }
     if (isPresent(xmpFields?.dateCreated)) return formatIsoDateTime(xmpFields.dateCreated);
     if (isPresent(exif?.DateTimeDigitized)) return formatExifDateTime(exif.DateTimeDigitized, exif.SubSecTimeDigitized, exif.OffsetTimeDigitized);
+    // Same last resort as the list date (shared.toListMetadata).
+    if (isPresent(exif?.DateTime)) return formatExifDateTime(exif.DateTime, exif.SubSecTime, exif.OffsetTime);
     return "";
   }
 
