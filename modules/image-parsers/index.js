@@ -8,6 +8,9 @@ import { parseJxlInfo } from "./jxl.js";
 import { parseBmpInfo } from "./bmp.js";
 import { parseIcoInfo } from "./ico.js";
 import { parseTiffInfo } from "./tiff.js";
+import { addAsyncColorProfile } from "./icc.js";
+
+export { addAsyncColorProfile };
 
 export function detectImageFormat(bytes) {
   if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return "jpeg";

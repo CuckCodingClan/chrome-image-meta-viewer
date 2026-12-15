@@ -1,3 +1,5 @@
+import { parseIccProfile } from "./icc.js";
+
 function readAscii(bytes, offset, length) {
   let out = "";
   for (let i = 0; i < length; i += 1) out += String.fromCharCode(bytes[offset + i] || 0);
@@ -54,6 +56,7 @@ export function parseAvifHeifInfo(arrayBuffer) {
   let colorPrimaries = "";
   let colorTransfer = "";
   let colorProfile = false;
+  let iccProfile = null;
   let orientation = "";
   let xmp = false;
   let exif = false;
@@ -112,6 +115,7 @@ export function parseAvifHeifInfo(arrayBuffer) {
           colorTransfer = `nclx:${readU16(bytes, dataStart + 6)}`;
         } else if (colrType === "prof" || colrType === "rICC") {
           colorProfile = true;
+          iccProfile = iccProfile || parseIccProfile(bytes.subarray(dataStart + 4, dataEnd));
         }
       }
 
@@ -144,6 +148,7 @@ export function parseAvifHeifInfo(arrayBuffer) {
     bitDepthPerChannel: bitDepthPerChannel || 8,
     compression,
     colorProfile: colorProfile ? "Yes" : "No",
+    ...(iccProfile ? { iccProfile, colorProfileName: iccProfile.description || undefined } : {}),
     colorPrimaries,
     colorTransfer,
     alpha: alpha ? "Yes" : "No",

@@ -1,5 +1,5 @@
 import { extractExif } from "./modules/exif.js";
-import { parseImageInfo } from "./modules/image-parsers/index.js";
+import { parseImageInfo, addAsyncColorProfile } from "./modules/image-parsers/index.js";
 import { assessPrefix, prepareListPrefix } from "./modules/prefix-rules.js";
 import { makeEntryName, provisionalEntryName, sniffExportBody } from "./modules/export-names.js";
 
@@ -336,6 +336,18 @@ function parseImageInfoSafe(arrayBuffer, contentType) {
   }
 }
 
+// Full parse for details and export: the sync parse plus async post-steps (PNG iCCP is
+// deflate-compressed and needs DecompressionStream). A failing post-step keeps the sync result.
+async function parseImageInfoFull(arrayBuffer, contentType) {
+  const info = parseImageInfoSafe(arrayBuffer, contentType);
+  try {
+    await addAsyncColorProfile(arrayBuffer, info);
+  } catch {
+    // keep the sync result
+  }
+  return info;
+}
+
 function crc32(data) {
   let crc = 0xffffffff;
   for (let i = 0; i < data.length; i += 1) {
@@ -576,7 +588,7 @@ async function loadMetadata(url) {
     lastModified: headers['last-modified'] || ''
   };
   const exif = await parseExifFromArrayBuffer(buf);
-  const imageInfo = parseImageInfoSafe(buf, fetchInfo.contentType);
+  const imageInfo = await parseImageInfoFull(buf, fetchInfo.contentType);
   return { json: JSON.stringify({ url, headers, fetchInfo, exif, imageInfo }),
     // Larger images can reuse parsed metadata, but never keep their source bytes.
     buf: buf.byteLength <= MAX_INLINE_IMAGE_BYTES ? buf : null, contentType: String(fetchInfo.contentType).toLowerCase(),
@@ -784,7 +796,7 @@ async function runZipExport(images, tabId) {
     if (fetchInfo) metadataItem.fetchInfo = fetchInfo;
     if (buf) {
       metadataItem.exif = await parseExifFromArrayBuffer(buf);
-      metadataItem.imageInfo = parseImageInfoSafe(buf, fetchInfo.contentType);
+      metadataItem.imageInfo = await parseImageInfoFull(buf, fetchInfo.contentType);
       archiveSize += zipEntrySize(fileName, buf.byteLength);
       checkExportSize(archiveSize);
       entries.push({ name: fileName, data: new Uint8Array(buf) });

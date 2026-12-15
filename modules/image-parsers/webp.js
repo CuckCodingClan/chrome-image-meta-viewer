@@ -1,4 +1,5 @@
 import { createXmpBudget, parseXmpWithBudget } from "./metadata-text.js";
+import { parseIccProfile } from "./icc.js";
 
 function readAsciiAt(view, offset, length) {
   let out = "";
@@ -18,6 +19,7 @@ export function parseWebpInfo(view) {
   let alpha = false;
   let animation = false;
   let colorProfile = false;
+  let iccProfile = null;
   let exif = false;
   let xmp = false;
   let xmpFields = {};
@@ -84,7 +86,10 @@ export function parseWebpInfo(view) {
         (view.getUint8(dataOffset + 14) << 16);
       durationMs += frameDuration;
     }
-    if (chunkType === "ICCP") colorProfile = true;
+    if (chunkType === "ICCP") {
+      colorProfile = true;
+      iccProfile = iccProfile || parseIccProfile(new Uint8Array(view.buffer, view.byteOffset + dataOffset, chunkSize));
+    }
     if (chunkType === "EXIF") exif = true;
     if (chunkType === "XMP ") {
       xmp = true;
@@ -111,6 +116,7 @@ export function parseWebpInfo(view) {
     animationDurationMs: animation ? durationMs : 0,
     animationLoop: animation ? (loopCount === 0 ? "Infinite" : String(loopCount)) : "",
     colorProfile: colorProfile ? "Yes" : "No",
+    ...(iccProfile ? { iccProfile, colorProfileName: iccProfile.description || undefined } : {}),
     exif: exif ? "Yes" : "No",
     xmp: xmp ? "Yes" : "No",
     xmpFields: Object.keys(xmpFields).length ? xmpFields : undefined

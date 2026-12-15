@@ -1,4 +1,5 @@
 import { createXmpBudget, parseXmpWithBudget, parseIptcFields } from "./metadata-text.js";
+import { createIccChunks, parseIccProfile, MAX_ICC_BYTES } from "./icc.js";
 
 function readAsciiAt(view, offset, length) {
   let out = "";
@@ -40,31 +41,6 @@ function jpegSubsampling(components) {
   if (y.h === 1 && y.v === 2) return "4:4:0";
   if (y.h === 1 && y.v === 1) return "4:4:4";
   return "Custom";
-}
-
-function parseIccProfileName(bytes) {
-  try {
-    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-    if (view.byteLength < 132) return "";
-    const tagCount = view.getUint32(128, false);
-    for (let i = 0; i < tagCount; i += 1) {
-      const entry = 132 + i * 12;
-      if (entry + 12 > view.byteLength) break;
-      const sig = readAsciiAt(view, entry, 4);
-      const offset = view.getUint32(entry + 4, false);
-      const size = view.getUint32(entry + 8, false);
-      if (sig !== "desc" || offset + 12 > view.byteLength || size < 12) continue;
-      const type = readAsciiAt(view, offset, 4);
-      if (type !== "desc") continue;
-      const nameLen = view.getUint32(offset + 8, false);
-      if (!nameLen || offset + 12 + nameLen > view.byteLength) continue;
-      const name = readAsciiAt(view, offset + 12, Math.max(0, nameLen - 1)).trim();
-      if (name) return name;
-    }
-  } catch {
-    // ignore
-  }
-  return "";
 }
 
 function parsePhotoshopIptc(segmentBytes) {
@@ -121,7 +97,8 @@ export function parseJpegInfo(view) {
   let offset = 2;
   const info = { format: "jpeg" };
   const quantizationTables = [];
-  let iccProfileName = "";
+  const iccChunks = createIccChunks();
+  let iccBytes = 0;
   let hasIcc = false;
   let hasXmp = false;
   let hasIptc = false;
@@ -184,9 +161,11 @@ export function parseJpegInfo(view) {
       const app2Head = readAsciiAt(view, segmentStart, 12);
       if (app2Head === "ICC_PROFILE\0") {
         hasIcc = true;
-        const chunk = readBytes(view, segmentStart + 14, Math.max(0, segmentEnd - (segmentStart + 14)));
-        const name = parseIccProfileName(chunk);
-        if (name && !iccProfileName) iccProfileName = name;
+        const length = Math.max(0, segmentEnd - (segmentStart + 14));
+        if (iccBytes + length <= MAX_ICC_BYTES) {
+          iccBytes += length;
+          iccChunks.add(view.getUint8(segmentStart + 12), readBytes(view, segmentStart + 14, length));
+        }
       }
     }
 
@@ -264,7 +243,11 @@ export function parseJpegInfo(view) {
     info.quantizationTables = quantizationTables.map((q) => `#${q.id} (${q.precisionBits}-bit)`).join(", ");
   }
   if (hasIcc) info.colorProfile = "Yes";
-  if (iccProfileName) info.colorProfileName = iccProfileName;
+  const iccProfile = iccChunks.size ? parseIccProfile(iccChunks.assemble()) : null;
+  if (iccProfile) {
+    info.iccProfile = iccProfile;
+    if (iccProfile.description) info.colorProfileName = iccProfile.description;
+  }
   if (hasXmp) info.xmp = "Yes";
   if (hasIptc) info.iptc = "Yes";
   if (Object.keys(xmpFields).length) info.xmpFields = xmpFields;

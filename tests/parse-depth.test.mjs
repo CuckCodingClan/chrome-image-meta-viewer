@@ -211,3 +211,153 @@ test('EXIF crop factor falls back to focal plane resolution and pixel dimensions
   // Nothing to derive from.
   assert.equal(extractExif(ab(buildTiff({ exif: [[0x920a, 5, [[35, 1]]]] }))).CropFactor, undefined);
 });
+
+// ---------- ICC ----------
+import { deflateSync } from 'node:zlib';
+import { parseIccProfile, addAsyncColorProfile, inflateZlib } from '../modules/image-parsers/icc.js';
+import { parseWebpInfo } from '../modules/image-parsers/webp.js';
+import { parseAvifHeifInfo } from '../modules/image-parsers/avif-heif.js';
+
+function descV2(text) {
+  const t = Buffer.alloc(12 + text.length + 1 + 4 + 4 + 3 + 67); t.write('desc'); t.writeUInt32BE(text.length + 1, 8); t.write(text, 12, 'latin1');
+  return t;
+}
+function mluc(records) {
+  const head = Buffer.alloc(16 + records.length * 12); head.write('mluc'); head.writeUInt32BE(records.length, 8); head.writeUInt32BE(12, 12);
+  const strings = [];
+  let off = head.length;
+  records.forEach(([lang, country, text], i) => {
+    const s = Buffer.from(text, 'utf16le').swap16();
+    const r = 16 + i * 12; head.write(lang, r); head.write(country, r + 2); head.writeUInt32BE(s.length, r + 4); head.writeUInt32BE(off, r + 8);
+    strings.push(s); off += s.length;
+  });
+  return Buffer.concat([head, ...strings]);
+}
+// Minimal ICC profile: 128-byte header, tag table with a 'cprt' filler and the 'desc' tag, optional padding.
+function iccProfile({ version = [2, 0x10], cls = 'mntr', space = 'RGB ', desc, pad = 0 }) {
+  const filler = Buffer.from('text\0\0\0\0(c)\0');
+  const table = Buffer.alloc(4 + 2 * 12);
+  const tagStart = 128 + table.length;
+  table.writeUInt32BE(2);
+  table.write('cprt', 4); table.writeUInt32BE(tagStart, 8); table.writeUInt32BE(filler.length, 12);
+  table.write('desc', 16); table.writeUInt32BE(tagStart + filler.length, 20); table.writeUInt32BE(desc.length, 24);
+  const header = Buffer.alloc(128);
+  header[8] = version[0]; header[9] = version[1]; header.write(cls, 12); header.write(space, 16); header.write('XYZ ', 20); header.write('acsp', 36);
+  const out = Buffer.concat([header, table, filler, desc, Buffer.alloc(pad)]);
+  out.writeUInt32BE(out.length, 0);
+  return out;
+}
+const app2 = (seq, total, data) => {
+  const payload = Buffer.concat([Buffer.from('ICC_PROFILE\0'), Buffer.from([seq, total]), data]);
+  const h = Buffer.from([0xff, 0xe2, 0, 0]); h.writeUInt16BE(payload.length + 2, 2); return Buffer.concat([h, payload]);
+};
+const SOF0 = Buffer.from([0xff, 0xc0, 0, 17, 8, 0, 2, 0, 3, 3, 1, 0x22, 0, 2, 0x11, 1, 3, 0x11, 1]);
+const jpegOf = (...segments) => Buffer.concat([Buffer.from([0xff, 0xd8]), ...segments, SOF0, Buffer.from([0xff, 0xd9])]);
+
+test('ICC: v2 textDescription and v4 mluc descriptions, header fields', () => {
+  assert.deepEqual(parseIccProfile(iccProfile({ desc: descV2('sRGB IEC61966-2.1') })),
+    { description: 'sRGB IEC61966-2.1', colorSpace: 'RGB', version: '2.1.0', deviceClass: 'Display' });
+  const v4 = parseIccProfile(iccProfile({ version: [4, 0x30], cls: 'spac', space: 'GRAY', desc: mluc([['de', 'DE', 'Anzeige P3'], ['en', 'US', 'Display P3']]) }));
+  assert.deepEqual(v4, { description: 'Display P3', colorSpace: 'GRAY', version: '4.3.0', deviceClass: 'Color space' });
+  assert.equal(parseIccProfile(iccProfile({ desc: mluc([['fr', 'FR', 'Profil']]) })).description, 'Profil');
+  assert.equal(parseIccProfile(Buffer.alloc(200)), null, 'no acsp magic');
+  // Lying sizes and offsets never throw.
+  const bad = iccProfile({ desc: descV2('x') }); bad.writeUInt32BE(0xffffffff, 128 + 4 + 12 + 4); bad.writeUInt32BE(0xfffffff0, 128);
+  assert.doesNotThrow(() => parseIccProfile(bad));
+});
+
+test('ICC: JPEG APP2 multi-segment profile is reassembled in sequence order', () => {
+  const profile = iccProfile({ pad: 300, desc: mluc([['en', 'US', 'Split Profile']]) });
+  // Move the desc tag behind the split point so it only reads after reassembly.
+  const tagOff = profile.readUInt32BE(128 + 4 + 12 + 4);
+  const desc = profile.subarray(tagOff, tagOff + profile.readUInt32BE(128 + 4 + 12 + 8));
+  const moved = Buffer.concat([profile.subarray(0, tagOff), Buffer.alloc(desc.length + 300), desc]);
+  moved.writeUInt32BE(tagOff + desc.length + 300, 128 + 4 + 12 + 4);
+  const a = moved.subarray(0, 200), b = moved.subarray(200, 400), c = moved.subarray(400);
+  const info = parseImageInfo(ab(jpegOf(app2(3, 3, c), app2(1, 3, a), app2(2, 3, b))), 'image/jpeg');
+  assert.equal(info.colorProfile, 'Yes');
+  assert.equal(info.colorProfileName, 'Split Profile');
+  assert.deepEqual(info.iccProfile, { description: 'Split Profile', colorSpace: 'RGB', version: '2.1.0', deviceClass: 'Display' });
+  // Missing middle chunk: header still parses, description beyond the gap is empty.
+  const gap = parseImageInfo(ab(jpegOf(app2(1, 3, a), app2(3, 3, c))), 'image/jpeg');
+  assert.equal(gap.iccProfile.description, '');
+  assert.equal(gap.colorProfileName, undefined);
+});
+
+test('ICC: WebP ICCP chunk and AVIF colr prof', () => {
+  const profile = iccProfile({ desc: descV2('Adobe RGB (1998)') });
+  const chunk = (type, data) => { const h = Buffer.alloc(8); h.write(type); h.writeUInt32LE(data.length, 4); return Buffer.concat([h, data, Buffer.alloc(data.length % 2)]); };
+  const vp8x = Buffer.alloc(10); vp8x[0] = 0x20;
+  const body = Buffer.concat([Buffer.from('WEBP'), chunk('VP8X', vp8x), chunk('ICCP', profile)]);
+  const webp = Buffer.concat([Buffer.from('RIFF'), Buffer.alloc(4), body]); webp.writeUInt32LE(body.length, 4);
+  const w = parseWebpInfo(new DataView(ab(webp)));
+  assert.equal(w.colorProfile, 'Yes');
+  assert.equal(w.iccProfile.description, 'Adobe RGB (1998)');
+  assert.equal(w.colorProfileName, 'Adobe RGB (1998)');
+  const box = (t, d) => { const o = Buffer.alloc(8 + d.length); o.writeUInt32BE(o.length); o.write(t, 4); d.copy(o, 8); return o; };
+  const avif = Buffer.concat([box('ftyp', Buffer.from('avif\0\0\0\0avifmif1')), box('meta', Buffer.concat([Buffer.alloc(4),
+    box('iprp', box('ipco', box('colr', Buffer.concat([Buffer.from('prof'), profile]))))]))]);
+  const a = parseAvifHeifInfo(ab(avif));
+  assert.equal(a.colorProfile, 'Yes');
+  assert.equal(a.iccProfile.description, 'Adobe RGB (1998)');
+});
+
+function pngOf(chunks) {
+  const chunk = (type, data) => { const h = Buffer.alloc(8); h.writeUInt32BE(data.length); h.write(type, 4); return Buffer.concat([h, data, Buffer.alloc(4)]); };
+  const ihdr = Buffer.alloc(13); ihdr.writeUInt32BE(1); ihdr.writeUInt32BE(1, 4); ihdr[8] = 16; ihdr[9] = 2;
+  return Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), chunk('IHDR', ihdr),
+    ...chunks.map(([t, d]) => chunk(t, d)), chunk('IDAT', Buffer.alloc(4)), chunk('IEND', Buffer.alloc(0))]);
+}
+
+test('ICC: PNG iCCP is inflated asynchronously; sRGB/gAMA/cHRM give colorProfileHint', async () => {
+  const profile = iccProfile({ version: [4, 0x20], desc: mluc([['en', 'US', 'Display P3']]) });
+  const png = pngOf([['iCCP', Buffer.concat([Buffer.from('ICC Profile\0\0'), deflateSync(profile)])]]);
+  const info = parseImageInfo(ab(png), 'image/png');
+  assert.equal(info.colorProfile, 'Yes');
+  assert.equal(info.colorProfileName, 'ICC Profile', 'sync name stays the iCCP chunk name');
+  assert.equal(info.bitDepthPerChannel, 16);
+  assert.equal(info.iccProfile, undefined, 'sync parse leaves iccProfile to the async step');
+  await addAsyncColorProfile(ab(png), info);
+  assert.deepEqual(info.iccProfile, { description: 'Display P3', colorSpace: 'RGB', version: '4.2.0', deviceClass: 'Display' });
+  // Corrupt zlib: no iccProfile, no throw.
+  const broken = pngOf([['iCCP', Buffer.concat([Buffer.from('x\0\0'), Buffer.from([0x78, 0x9c, 1, 2, 3, 4])])]]);
+  const bInfo = parseImageInfo(ab(broken), 'image/png');
+  await addAsyncColorProfile(ab(broken), bInfo);
+  assert.equal(bInfo.iccProfile, undefined);
+  // Inflation stops at the limit (zip bomb).
+  const bomb = deflateSync(Buffer.alloc(32 * 1024 * 1024));
+  const t = performance.now();
+  const inflated = await inflateZlib(bomb, 1024 * 1024);
+  assert.equal(inflated.length, 1024 * 1024);
+  assert.ok(performance.now() - t < 2000);
+
+  const hint = (chunks) => parseImageInfo(ab(pngOf(chunks)), 'image/png').colorProfileHint;
+  const u32s = (...v) => { const b = Buffer.alloc(v.length * 4); v.forEach((x, i) => b.writeUInt32BE(x, i * 4)); return b; };
+  assert.equal(hint([['sRGB', Buffer.from([0])]]), 'sRGB');
+  assert.equal(hint([['gAMA', u32s(45455)], ['cHRM', u32s(31270, 32900, 64000, 33000, 30000, 60000, 15000, 6000)]]), 'sRGB (gAMA/cHRM)');
+  assert.equal(hint([['gAMA', u32s(45455)], ['cHRM', u32s(31270, 32900, 68000, 32000, 26500, 69000, 15000, 6000)]]), 'Display P3 primaries, gamma 2.2');
+  assert.equal(hint([['gAMA', u32s(55556)]]), 'Gamma 1.8');
+  assert.equal(hint([]), undefined);
+});
+
+test('ICC: service worker details response carries the inflated PNG profile', async () => {
+  const { loadServiceWorker } = await import('./sw-harness.mjs');
+  const profile = iccProfile({ desc: descV2('Wide Gamut') });
+  const png = pngOf([['iCCP', Buffer.concat([Buffer.from('p\0\0'), deflateSync(profile)])]]);
+  const fetch = async () => new Response(png, { status: 200, headers: { 'content-type': 'image/png' } });
+  const { listener } = await loadServiceWorker({ fetch, globals: { Response, ReadableStream } });
+  const meta = await new Promise((resolve) => listener({ type: 'GET_IMAGE_METADATA', url: 'https://example.test/p.png' }, {}, resolve));
+  assert.equal(meta.imageInfo.iccProfile.description, 'Wide Gamut');
+});
+
+test('ICC: truncated and mutated profiles in JPEG never throw', () => {
+  const base = jpegOf(app2(1, 1, iccProfile({ desc: mluc([['en', 'US', 'Fuzz']]) })));
+  let seed = 7;
+  const rnd = () => ((seed = (seed * 1103515245 + 12345) & 0x7fffffff) / 0x7fffffff);
+  for (let i = 0; i < 400; i++) {
+    const b = Buffer.from(base.subarray(0, i < 200 ? Math.floor(rnd() * base.length) : base.length));
+    if (i >= 200) for (let k = 0; k < 4; k++) b[6 + Math.floor(rnd() * (b.length - 6))] = Math.floor(rnd() * 256);
+    assert.doesNotThrow(() => parseImageInfo(ab(b), 'image/jpeg'));
+    assert.doesNotThrow(() => parseIccProfile(b.subarray(20)));
+  }
+});
