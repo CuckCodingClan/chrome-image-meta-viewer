@@ -39,3 +39,63 @@ test('XMP keywords stay linear on crafted openers', () => {
   assert.ok(ms < 300, `50k keywords in one bag took ${ms} ms`);
   assert.ok(out.keywords.startsWith('k0, k1, ') && out.keywords.endsWith('k49999'));
 });
+
+test('XMP dates: attribute and element forms, capture date preference', () => {
+  const attr = parseXmpFields(xmpDoc('', 'xmp:CreateDate="2024-05-01T10:20:30.45+02:00" xmp:ModifyDate=\'2024-06-02T08:00:00Z\''
+    + ' exif:DateTimeOriginal="2024-05-01T10:20:30+02:00" xmp:Rating="4" xmp:Label="Red"'));
+  assert.equal(attr.createDate, '2024-05-01T10:20:30.45+02:00');
+  assert.equal(attr.modifyDate, '2024-06-02T08:00:00Z');
+  assert.equal(attr.dateCreated, '2024-05-01T10:20:30+02:00');
+  assert.equal(attr.rating, '4');
+  assert.equal(attr.label, 'Red');
+  const el = parseXmpFields(xmpDoc('<xmp:CreateDate>2023-01-02T03:04:05-05:00</xmp:CreateDate>'
+    + '<xmp:ModifyDate>2023-02-03T04:05:06</xmp:ModifyDate>'
+    + '<photoshop:DateCreated>2023-01-02T03:04:05.123-05:00</photoshop:DateCreated>'
+    + '<exif:DateTimeOriginal>1999-01-01T00:00:00</exif:DateTimeOriginal><xmp:Rating>-1</xmp:Rating>'));
+  assert.equal(el.createDate, '2023-01-02T03:04:05-05:00');
+  assert.equal(el.modifyDate, '2023-02-03T04:05:06');
+  assert.equal(el.dateCreated, '2023-01-02T03:04:05.123-05:00', 'photoshop:DateCreated wins over exif:DateTimeOriginal');
+  assert.equal(el.rating, '-1');
+  // Absent properties are omitted, not empty strings.
+  assert.equal('createDate' in parseXmpFields(xmpDoc('')), false);
+});
+
+test('XMP dates feed list metadata with offsets and fractional seconds (EXIF > XMP > HTTP)', async () => {
+  const vm = await import('node:vm');
+  const fs = await import('node:fs');
+  const ctx = vm.createContext({ console, Intl, Date });
+  ctx.globalThis = ctx;
+  vm.runInContext(fs.readFileSync(new URL('../modules/shared.js', import.meta.url), 'utf8'), ctx);
+  const S = ctx.ImageMetaShared;
+  assert.ok(S);
+  const xmp = parseXmpFields(xmpDoc('<xmp:CreateDate>2024-05-01T10:20:30.5+02:00</xmp:CreateDate>'));
+  const meta = S.toListMetadata({ exif: {}, imageInfo: { xmpFields: xmp }, fetchInfo: { lastModified: 'Mon, 01 Dec 2026 10:00:00 GMT' } });
+  assert.equal(meta.date, '2024-05-01 10:20');
+  assert.equal(meta.dateSource, 'xmp');
+  const withExif = S.toListMetadata({ exif: { DateTimeOriginal: '2020:01:02 03:04:05' }, imageInfo: { xmpFields: xmp } });
+  assert.equal(withExif.dateSource, 'exif');
+});
+
+test('XMP location, lens and serial fields; element names must match exactly', () => {
+  const out = parseXmpFields(xmpDoc(
+    '<photoshop:City>Vienna</photoshop:City><photoshop:State>Wien</photoshop:State><photoshop:Country>Austria</photoshop:Country>'
+    + '<Iptc4xmpCore:Location>Stephansplatz</Iptc4xmpCore:Location>'
+    + '<aux:LensInfo>24/1 105/1 0/0 0/0</aux:LensInfo><aux:Lens>RF24-105mm F4-7.1 IS STM</aux:Lens>',
+    'aux:SerialNumber="0123456789" aux:LensSerialNumber="ABC"'));
+  assert.equal(out.city, 'Vienna');
+  assert.equal(out.state, 'Wien');
+  assert.equal(out.country, 'Austria');
+  assert.equal(out.location, 'Stephansplatz');
+  assert.equal(out.lens, 'RF24-105mm F4-7.1 IS STM');
+  assert.equal(out.cameraSerialNumber, '0123456789');
+  assert.equal(out.lensSerialNumber, 'ABC');
+  assert.equal(parseXmpFields(xmpDoc('<aux:LensInfo>x</aux:LensInfo><aux:Lens/>')).lens, undefined);
+});
+
+test('XMP simple properties stay linear on crafted openers', () => {
+  for (const unit of ['<xmp:CreateDate>', '<aux:Lens', '<photoshop:City>x']) {
+    const xml = unit.repeat(Math.ceil((512 * 1024) / unit.length));
+    const { ms } = timed(() => parseXmpFields(xml));
+    assert.ok(ms < 300, `${unit} x 512 KiB took ${ms} ms`);
+  }
+});

@@ -108,6 +108,28 @@ function readAttrOrTag(doc, name) {
   return readAttr(doc, name) || readTag(doc, name);
 }
 
+// Simple-valued XMP property in attribute form (name="v") or element form (<name>v</name>). Unlike
+// readTag, the element name must end at the opener (<aux:Lens> never matches <aux:LensInfo>), and a
+// self-closing or empty element yields "". One forward scan for openers, one for the close tag.
+function readProperty(doc, name) {
+  const attr = readAttr(doc, name);
+  if (attr) return attr;
+  const { lower } = doc;
+  const lname = name.toLowerCase();
+  const open = `<${lname}`;
+  for (let start = lower.indexOf(open); start >= 0; start = lower.indexOf(open, start + open.length)) {
+    const next = lower.charCodeAt(start + open.length);
+    // ">", "/", or whitespace ends the element name.
+    if (next !== 0x3e && next !== 0x2f && next !== 0x20 && next !== 0x09 && next !== 0x0a && next !== 0x0d) continue;
+    const gt = lower.indexOf(">", start + open.length);
+    if (gt < 0 || lower.charCodeAt(gt - 1) === 0x2f) return "";
+    const close = lower.indexOf(`</${lname}>`, gt + 1);
+    if (close < 0) return "";
+    return stripXmlTags(doc.xml.slice(gt + 1, close));
+  }
+  return "";
+}
+
 // indexOf with a cached answer for non-decreasing `from`: a needle that is missing (or far ahead) is
 // searched for once, not once per opener, so repeated unclosed openers stay linear.
 function forwardFinder(lower, needle) {
@@ -225,6 +247,22 @@ export function parseXmpFields(xmpText) {
     colorNoiseReduction: asNumberText(readAttrOrTag(xml, "crs:ColorNoiseReduction")),
     toneCurveName: readAttrOrTag(xml, "crs:ToneCurveName2012") || readAttrOrTag(xml, "crs:ToneCurveName")
   };
+  // Capture, digitization and modification times (ISO 8601 text as recorded). dateCreated is the
+  // capture time (photoshop:DateCreated, else exif:DateTimeOriginal); shared.js prefers it over createDate.
+  const extra = {
+    dateCreated: firstOf(readProperty(xml, "photoshop:DateCreated"), readProperty(xml, "exif:DateTimeOriginal")),
+    createDate: readProperty(xml, "xmp:CreateDate"),
+    modifyDate: readProperty(xml, "xmp:ModifyDate"),
+    rating: asNumberText(readProperty(xml, "xmp:Rating")),
+    label: readProperty(xml, "xmp:Label"),
+    location: readProperty(xml, "Iptc4xmpCore:Location"),
+    city: readProperty(xml, "photoshop:City"),
+    state: readProperty(xml, "photoshop:State"),
+    country: readProperty(xml, "photoshop:Country"),
+    lens: readProperty(xml, "aux:Lens"),
+    cameraSerialNumber: readProperty(xml, "aux:SerialNumber"),
+    lensSerialNumber: readProperty(xml, "aux:LensSerialNumber")
+  };
   const developEntries = Object.entries(develop).filter(([, v]) => v != null && v !== "");
   return {
     title,
@@ -233,6 +271,7 @@ export function parseXmpFields(xmpText) {
     rights,
     keywords: keywords.size ? [...keywords].join(", ") : "",
     ...(hierarchical.size ? { hierarchicalSubject: [...hierarchical].join(", ") } : {}),
+    ...Object.fromEntries(Object.entries(extra).filter(([, v]) => v !== "")),
     develop: developEntries.length ? Object.fromEntries(developEntries) : undefined
   };
 }
