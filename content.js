@@ -678,7 +678,7 @@ function formatPercent(value) {
 function formatHueDegrees(value) {
   const n = Number(value);
   if (!Number.isFinite(n) || n < 0) return "";
-  return `${Math.round(n)}deg`;
+  return `${Math.round(n)}°`;
 }
 
 function formatRangePercent(minValue, maxValue) {

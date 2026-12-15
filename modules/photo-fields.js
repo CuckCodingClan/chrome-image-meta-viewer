@@ -422,7 +422,7 @@
 
   function formatIccDetails(icc) {
     if (!icc || typeof icc !== "object") return "";
-    const classNames = { mntr: "display", scnr: "input", prtr: "output", spac: "colour space", abst: "abstract", link: "device link", nmcl: "named colour" };
+    const classNames = { mntr: "display", scnr: "input", prtr: "output", spac: "color space", abst: "abstract", link: "device link", nmcl: "named color" };
     const cls = toText(icc.deviceClass);
     const parts = [toText(icc.colorSpace), classNames[cls.toLowerCase()] ? `${classNames[cls.toLowerCase()]} profile` : cls]
       .filter(Boolean).join(" ");
@@ -456,7 +456,7 @@
     temperature: "Temperature", tint: "Tint", exposure: "Exposure", contrast: "Contrast", highlights: "Highlights",
     shadows: "Shadows", whites: "Whites", blacks: "Blacks", clarity: "Clarity", texture: "Texture", dehaze: "Dehaze",
     vibrance: "Vibrance", saturation: "Saturation", sharpening: "Sharpening", noiseReduction: "Noise reduction",
-    colorNoiseReduction: "Colour noise reduction", toneCurveName: "Tone curve" };
+    colorNoiseReduction: "Color noise reduction", toneCurveName: "Tone curve" };
 
   // "processVersion" -> "Process version" for keys without an explicit label.
   function humanizeKey(key) {
@@ -490,7 +490,7 @@
     }
     const profile = formatColorProfile(exif, imageInfo) || (formatYesNo(imageInfo.colorProfile) === "Yes" ? "Embedded ICC profile" : "");
     const bitDepth = formatBitDepth(exif, imageInfo);
-    pushRow(summary, "colour", "Colour", [profile, bitDepth].filter(Boolean).join(" · "));
+    pushRow(summary, "colour", "Color", [profile, bitDepth].filter(Boolean).join(" · "));
 
     const sections = [];
     if (cameraPresent) {
@@ -533,21 +533,21 @@
 
     const colour = [];
     pushRow(colour, "format", "Format", toText(imageInfo.format).toUpperCase());
-    pushRow(colour, "profile", "Colour profile", profile);
+    pushRow(colour, "profile", "Color profile", profile);
     pushRow(colour, "profileDetails", "Profile details", formatIccDetails(imageInfo.iccProfile));
     const exifSpace = decodeColorSpace(exif.ColorSpace);
-    if (exifSpace && exifSpace !== profile) pushRow(colour, "colorSpace", "EXIF colour space", exifSpace);
+    if (exifSpace && exifSpace !== profile) pushRow(colour, "colorSpace", "EXIF color space", exifSpace);
     pushRow(colour, "bitDepth", "Bit depth", bitDepth ? `${bitDepth} per channel` : "");
     const channels = toNum(imageInfo.channels) || toNum(exif.SamplesPerPixel);
     pushRow(colour, "channels", "Channels", channels > 0 ? fmt(channels, 0) : "");
-    pushRow(colour, "colorMode", "Colour mode", toText(imageInfo.colorMode));
+    pushRow(colour, "colorMode", "Color mode", toText(imageInfo.colorMode));
     pushRow(colour, "alpha", "Alpha channel", formatAlpha(imageInfo));
     if (formatYesNo(imageInfo.alphaPremultiplied) === "Yes") pushRow(colour, "premultiplied", "Premultiplied alpha", "Yes");
     pushRow(colour, "compression", "Compression", toText(imageInfo.compression) || toText(globalScope.ImageMetaShared?.normalizeExifCompression?.(exif.Compression) ?? exif.Compression));
     pushRow(colour, "jpeg", "JPEG encoding", formatJpegDetails(imageInfo));
     pushRow(colour, "quantization", "Quantization tables", toText(imageInfo.quantizationTables));
     if (!/jpe?g/i.test(toText(imageInfo.format))) pushRow(colour, "interlace", "Interlace", toText(imageInfo.interlace));
-    pushRow(colour, "primaries", "Colour primaries", toText(imageInfo.colorPrimaries));
+    pushRow(colour, "primaries", "Color primaries", toText(imageInfo.colorPrimaries));
     pushRow(colour, "transfer", "Transfer", toText(imageInfo.colorTransfer));
     pushRow(colour, "orientation", "Orientation", decodeOrientation(exif.Orientation ?? imageInfo.orientation));
     pushRow(colour, "resolution", "Resolution", formatResolution(imageInfo, exif));
@@ -557,7 +557,7 @@
     pushRow(colour, "embedded", "Embedded metadata", embedded.join(", "));
     pushRow(colour, "planar", "Planar configuration", toNum(exif.PlanarConfiguration) === 2 ? "Planar" : toNum(exif.PlanarConfiguration) === 1 ? "Chunky" : "");
     pushRow(colour, "yCbCrPositioning", "YCbCr positioning", toNum(exif.YCbCrPositioning) === 1 ? "Centered" : toNum(exif.YCbCrPositioning) === 2 ? "Co-sited" : "");
-    if (colour.length) sections.push({ id: "colour", title: "Colour & Format", rows: colour });
+    if (colour.length) sections.push({ id: "colour", title: "Color & Format", rows: colour });
 
     const location = [];
     if (gps) {

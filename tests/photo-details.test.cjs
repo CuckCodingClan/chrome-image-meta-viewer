@@ -45,7 +45,7 @@ test('rich metadata renders a summary card and grouped, readable sections', () =
   const { sections, all, text } = render(rich);
   const list = sections();
   const titles = list.map((s) => s.title);
-  for (const t of ['Summary', 'Image', 'Camera', 'Exposure', 'Colour & Format', 'Location', 'Description & Rights', 'Raw EXIF', 'Raw XMP', 'Raw IPTC', 'Raw Fetch Info']) {
+  for (const t of ['Summary', 'Image', 'Camera', 'Exposure', 'Color & Format', 'Location', 'Description & Rights', 'Raw EXIF', 'Raw XMP', 'Raw IPTC', 'Raw Fetch Info']) {
     assert.ok(titles.includes(t), `section ${t} in ${titles.join(' | ')}`);
   }
   assert.ok(titles.indexOf('Summary') < titles.indexOf('Camera'), 'summary first');
@@ -57,7 +57,7 @@ test('rich metadata renders a summary card and grouped, readable sections', () =
   assert.equal(summary.Exposure.value, `1/250 s · f/${n(2.8, 1)} · ISO 400 · +${n(0.3, 1)} EV · 35 mm (52 mm eq.)`);
   assert.equal(summary.Captured.value, '2024-05-01 10:20:30.12 +02:00');
   assert.ok(summary.Location.value.startsWith(`${n(48.2082, 4, 4)}° N, ${n(16.3738, 4, 4)}° E · Vienna, Austria`));
-  assert.ok(summary.Colour.value.startsWith('Display P3 · 8-bit'));
+  assert.ok(summary.Color.value.startsWith('Display P3 · 8-bit'));
 
   // Map link opens in a new tab; the row still copies plain coordinates.
   const link = summary.Location.el.querySelector('a');
@@ -78,7 +78,7 @@ test('rich metadata renders a summary card and grouped, readable sections', () =
   assert.equal(exposure.Saturation, 'High');
   assert.equal(exposure.Sharpness, 'Soft');
   assert.equal(exposure['Digital zoom'], `${n(1.5)}×`);
-  const colour = rowsOf('Colour & Format');
+  const colour = rowsOf('Color & Format');
   assert.equal(colour.Orientation, 'Rotated 90° CW');
   assert.equal(colour['JPEG encoding'], 'Progressive, 4:2:0, quality ≈ 92');
   assert.equal(colour['Alpha channel'], 'No');

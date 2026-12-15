@@ -104,12 +104,13 @@ const IMAGES={'/a/small.svg':svg(64,48,'red'),'/b/wide.svg':svg(2400,600,'green'
   await page.waitForTimeout(500);
   await toggle();
   await page.locator('#imv-overlay-root').waitFor({state:'detached'});
+  const storedBeforeReload=await worker.evaluate(()=>chrome.storage.local.get('imvPrefs'));
   await page.reload();await page.waitForTimeout(300);
   await openFresh().catch(()=>{});
   await rows().first().waitFor();
   assert.equal(await page.$eval('.imv-list-sort-select',e=>e.value),'longEdge');
   const storedPrefs=await worker.evaluate(()=>chrome.storage.local.get('imvPrefs'));
-  assert.equal(await search.inputValue(),'svg',`stored: ${JSON.stringify(storedPrefs)}`);
+  assert.equal(await search.inputValue(),'svg',`stored before reload: ${JSON.stringify(storedBeforeReload?.imvPrefs?.listSearchQuery)}, after: ${JSON.stringify(storedPrefs)}`);
   const width2=await page.$eval('.imv-list',e=>e.offsetWidth);
   assert.ok(Math.abs(width2-width)<=2,`width restored ${width2} vs ${width}`);
   ok(`prefs restored after reload (sort, search, list width ${width2}px)`);
