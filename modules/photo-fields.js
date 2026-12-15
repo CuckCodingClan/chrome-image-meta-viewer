@@ -509,7 +509,7 @@
       pushRow(exposure, "shutter", "Shutter speed", formatShutter(exif.ExposureTime));
       pushRow(exposure, "aperture", "Aperture", formatAperture(exif.FNumber));
       pushRow(exposure, "iso", "ISO", formatIso(exif.ISOSpeedRatings).replace(/^ISO /, ""));
-      pushRow(exposure, "bias", "Exposure compensation", formatExposureBias(exif.ExposureBiasValue));
+      pushRow(exposure, "bias", "Exposure comp.", formatExposureBias(exif.ExposureBiasValue));
       pushRow(exposure, "focal", "Focal length", formatFocalLength(exif));
       pushRow(exposure, "maxAperture", "Max aperture", formatApexAperture(exif.MaxApertureValue));
       pushRow(exposure, "program", "Exposure program", decodeExposureProgram(exif.ExposureProgram));
@@ -545,7 +545,7 @@
     if (formatYesNo(imageInfo.alphaPremultiplied) === "Yes") pushRow(colour, "premultiplied", "Premultiplied alpha", "Yes");
     pushRow(colour, "compression", "Compression", toText(imageInfo.compression) || toText(globalScope.ImageMetaShared?.normalizeExifCompression?.(exif.Compression) ?? exif.Compression));
     pushRow(colour, "jpeg", "JPEG encoding", formatJpegDetails(imageInfo));
-    pushRow(colour, "quantization", "Quantization tables", toText(imageInfo.quantizationTables));
+    pushRow(colour, "quantization", "Quant. tables", toText(imageInfo.quantizationTables));
     if (!/jpe?g/i.test(toText(imageInfo.format))) pushRow(colour, "interlace", "Interlace", toText(imageInfo.interlace));
     pushRow(colour, "primaries", "Color primaries", toText(imageInfo.colorPrimaries));
     pushRow(colour, "transfer", "Transfer", toText(imageInfo.colorTransfer));
@@ -554,7 +554,7 @@
     pushRow(colour, "animation", "Animation", formatAnimation(imageInfo));
     const embedded = [["EXIF", imageInfo.exif], ["XMP", imageInfo.xmp], ["IPTC", imageInfo.iptc]]
       .filter(([, v]) => formatYesNo(v) === "Yes").map(([name]) => name);
-    pushRow(colour, "embedded", "Embedded metadata", embedded.join(", "));
+    pushRow(colour, "embedded", "Metadata", embedded.join(", "));
     pushRow(colour, "planar", "Planar configuration", toNum(exif.PlanarConfiguration) === 2 ? "Planar" : toNum(exif.PlanarConfiguration) === 1 ? "Chunky" : "");
     pushRow(colour, "yCbCrPositioning", "YCbCr positioning", toNum(exif.YCbCrPositioning) === 1 ? "Centered" : toNum(exif.YCbCrPositioning) === 2 ? "Co-sited" : "");
     if (colour.length) sections.push({ id: "colour", title: "Color & Format", rows: colour });

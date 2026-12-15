@@ -408,10 +408,9 @@
 .imv-no-camera-note { margin-bottom: 6px; }
 .imv-section-title { margin: 0 0 8px 0; font-size: 13px; color: var(--imv-color-text); }
 .imv-kv-list { display: grid; gap: 6px; }
-.imv-kv-row { display: grid; grid-template-columns: minmax(84px, max-content) minmax(0, 1fr); column-gap: 12px; font-size: 12px; }
-.imv-kv-list { grid-template-columns: minmax(84px, max-content) minmax(0, 1fr); }
-.imv-kv-list > .imv-kv-row { grid-column: 1 / -1; grid-template-columns: subgrid; }
-.imv-kv-key { max-width: 150px; }
+/* One key width for every card so values line up down the whole column. */
+.imv-kv-row { display: grid; grid-template-columns: 136px minmax(0, 1fr); column-gap: 10px; font-size: 12px; }
+.imv-photo-summary .imv-kv-row { grid-template-columns: 64px minmax(0, 1fr); }
 .imv-kv-key { color: var(--imv-color-secondary); font-weight: 600; }
 .imv-kv-value { color: var(--imv-color-text-strong); word-break: break-word; }
 .imv-link-value { cursor: pointer; text-decoration: underline dotted; text-underline-offset: 2px; }
