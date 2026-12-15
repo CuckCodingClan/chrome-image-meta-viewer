@@ -352,6 +352,7 @@
 .imv-preview-mode-cog { margin-left: 4px; position: relative; }
 .imv-preview-mode-cog::before { content: ""; position: absolute; left: -7px; top: 3px; bottom: 3px; width: 1px; background: var(--imv-color-border-soft); }
 .imv-preview-mode-panel { order: 2; }
+.imv-preview-mode-group:has(.imv-preview-mode-panel.is-open) .imv-preview-mode-cog { border-color: var(--imv-color-primary); box-shadow: 0 0 0 1px var(--imv-color-primary-ring); }
 .imv-preview-mode-btn { border: 1px solid var(--imv-color-border); border-radius: 999px; background: var(--imv-color-surface-soft); color: var(--imv-color-secondary); font-size: 11px; padding: 4px 8px; cursor: pointer; }
 .imv-preview-mode-btn.is-active { color: var(--imv-color-text-strong); border-color: var(--imv-color-primary); box-shadow: 0 0 0 1px var(--imv-color-primary-ring); }
 .imv-preview-mode-cog { flex: none; width: 24px; height: 24px; display: inline-flex; align-items: center; justify-content: center; padding: 0; border: 1px solid var(--imv-color-border); border-radius: 999px; background: var(--imv-color-surface-soft); cursor: pointer; }
