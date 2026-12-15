@@ -3000,7 +3000,8 @@ function openOverlay(initialSelectedSrc) {
       return;
     }
     if (listSearchMode === "metadata") {
-      searchInputEl.placeholder = "Search, e.g. camera:canon iso>800 w>2000";
+      // Short enough for the narrowest list; the full syntax is in the title tooltip.
+      searchInputEl.placeholder = "Search \u00b7 camera:canon iso>800";
       return;
     }
     searchInputEl.placeholder = "Search filename...";
