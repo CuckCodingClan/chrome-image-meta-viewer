@@ -481,15 +481,9 @@ const COMMON_ASPECT_RATIOS = [
   [1, 1], [5, 4], [4, 3], [3, 2], [16, 10], [16, 9], [2, 1], [21, 9], [3, 1], [4, 1]
 ];
 
-function greatestCommonDivisor(a, b) {
-  let x = Math.abs(a);
-  let y = Math.abs(b);
-  while (y) [x, y] = [y, x % y];
-  return x;
-}
-
-// Landscape-first ratio text: common ratios within 1% ("3:2", portrait "2:3"),
-// else the gcd-reduced "W:H" when both terms are <= 50, else "2.37:1" / "1:2.37".
+// Aspect ratio is always shown as 1:x (x = long edge / short edge, up to 2 decimals,
+// locale-aware). A common ratio within 1% is added in parentheses, oriented like the
+// image: 1920x1080 -> "1:1.78 (16:9)", 1080x1920 -> "1:1.78 (9:16)", 1200x712 -> "1:1.69".
 function formatAspectRatio(width, height) {
   const w = toPositiveNumber(width);
   const h = toPositiveNumber(height);
@@ -501,15 +495,9 @@ function formatAspectRatio(width, height) {
     const error = Math.abs(ratio / (a / b) - 1);
     if (error <= 0.01 && (!best || error < best.error)) best = { a, b, error };
   }
-  if (best) return portrait ? `${best.b}:${best.a}` : `${best.a}:${best.b}`;
-  if (Number.isInteger(w) && Number.isInteger(h)) {
-    const divisor = greatestCommonDivisor(w, h);
-    const rw = w / divisor;
-    const rh = h / divisor;
-    if (rw <= 50 && rh <= 50) return `${rw}:${rh}`;
-  }
-  const decimal = shared.formatNumber(ratio, 2);
-  return portrait ? `1:${decimal}` : `${decimal}:1`;
+  const primary = `1:${shared.formatNumber(ratio, 2)}`;
+  if (!best) return primary;
+  return `${primary} (${portrait ? `${best.b}:${best.a}` : `${best.a}:${best.b}`})`;
 }
 
 function formatFileSize(bytes) {
@@ -2238,7 +2226,7 @@ function createImageRow(img, isSelected, preloadedListMeta = null, variantCount 
     const aspect = formatAspectRatio(listMeta.width, listMeta.height);
     const resolution =
       listMeta.width && listMeta.height
-        ? `${listMeta.width} x ${listMeta.height}${aspect ? ` (${aspect})` : ""}`
+        ? `${listMeta.width} × ${listMeta.height}${aspect ? ` · ${aspect}` : ""}`
         : "Unknown";
     const fileSizeText = formatFileSize(listMeta.fileSize);
     size.textContent = resolution;

@@ -102,8 +102,8 @@ test('sizes, percentages and decimal aspect ratios follow the browser locale con
   assert.equal(de('formatFileSize(3 * 1024 * 1024)'), '3,00 MB');
   assert.equal(de('formatPercent(10.5)'), '10,5%');
   assert.equal(de('formatPercent(10)'), '10%');
-  assert.equal(de('formatAspectRatio(2560,1080)'), '2,37:1');
-  assert.equal(de('formatAspectRatio(1901,1000)'), '1,9:1');
+  assert.equal(de('formatAspectRatio(2560,1080)'), '1:2,37');
+  assert.equal(de('formatAspectRatio(1920,1080)'), '1:1,78 (16:9)');
   const en = withLocale('en-US');
   assert.equal(en('formatFileSize(245658)'), '239.9 KB');
   assert.equal(en('formatFileSize(500)'), '500 B');

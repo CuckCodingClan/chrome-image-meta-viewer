@@ -26,7 +26,7 @@ async function scenarioA({worker,page,base}){
   const f=FILES[name];
   const row=rows.find((r)=>r.src.endsWith(`/${route}/${name}`));
   assert.ok(row,`row ${route}/${name}`);
-  assert.match(row.text,new RegExp(`${f.w} x ${f.h}`),`${name} dimensions: ${row.text}`);
+  assert.match(row.text,new RegExp(`${f.w} × ${f.h}`),`${name} dimensions: ${row.text}`);
   if(f.date)assert.ok(row.text.includes(f.date),`${name} EXIF date: ${row.text}`);
   assert.ok(row.text.includes(`Size: ${formatFileSize(f.body.length)}`),`${name} size ${formatFileSize(f.body.length)}: ${row.text}`);
  }

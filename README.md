@@ -29,7 +29,7 @@ Versions are `YYMM.#` (year, month, release counter in that month).
 - Groups size variants of the same image and shows the largest; a toggle reveals the smaller ones.
 
 **List**
-- Thumbnails with resolution, aspect ratio (`16:9`, `3:2`), date and file size. Rows fill in as
+- Thumbnails with resolution, aspect ratio (`1:1.78 (16:9)`, `1:1.69`), date and file size. Rows fill in as
   their metadata arrives; list rows read only the image header (HTTP Range), so large pages stay
   light.
 - Sort by file name, size, long edge, aspect ratio, brightness, saturation, hue, date or copyright,

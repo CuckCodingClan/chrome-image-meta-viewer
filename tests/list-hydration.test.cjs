@@ -79,7 +79,7 @@ test('each row updates as soon as its own metadata arrives, not after the slowes
   assert.match(rowText(run, images[0].src), /loading/);
   resolvers[images[0].src]();
   await tick(5);
-  assert.match(rowText(run, images[0].src), /100 x 50/, 'row 0 filled while row 1 is still pending');
+  assert.match(rowText(run, images[0].src), /100 × 50/, 'row 0 filled while row 1 is still pending');
   assert.match(rowText(run, images[1].src), /loading/, 'pending rows keep loading..., not Unknown');
 });
 

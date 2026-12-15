@@ -145,31 +145,26 @@ test('hot-detail response cache honors no-store and no-cache',async()=>{
  assert.equal(calls,2);assert.equal(run('detailMetadataCache.size'),0);
 });
 
-test('aspect ratio is formatted landscape-first with common ratios, gcd terms or decimals',()=>{
+test('aspect ratio is always 1:x; the common ratio is only a parenthetical hint',()=>{
  const run=setup();
  const fmt=(w,h)=>run(`formatAspectRatio(${w},${h})`);
- assert.equal(fmt(2400,600),'4:1');
- assert.equal(fmt(600,2400),'1:4');
- assert.equal(fmt(3000,2000),'3:2');
- assert.equal(fmt(2000,3000),'2:3');
- assert.equal(fmt(1920,1080),'16:9');
- assert.equal(fmt(1080,1920),'9:16');
- assert.equal(fmt(1366,768),'16:9');
- assert.equal(fmt(1920,1200),'16:10');
- assert.equal(fmt(2520,1080),'21:9');
- assert.equal(fmt(2560,1080),'2.37:1'); // 64:27 is 1.6% off 21:9
- assert.equal(fmt(1280,1024),'5:4');
- assert.equal(fmt(1024,768),'4:3');
- assert.equal(fmt(500,500),'1:1');
- assert.equal(fmt(1001,1000),'1:1');
- assert.equal(fmt(1000,500),'2:1');
- assert.equal(fmt(900,300),'3:1');
- assert.equal(fmt(700,500),'7:5');
- assert.equal(fmt(500,700),'5:7');
- assert.equal(fmt(1000,523),'1.91:1');
+ assert.equal(fmt(1920,1080),'1:1.78 (16:9)');
+ assert.equal(fmt(1080,1920),'1:1.78 (9:16)');
+ assert.equal(fmt(1200,676),'1:1.78 (16:9)');
+ assert.equal(fmt(3000,2000),'1:1.5 (3:2)');
+ assert.equal(fmt(2000,3000),'1:1.5 (2:3)');
+ assert.equal(fmt(1200,903),'1:1.33 (4:3)');
+ assert.equal(fmt(2400,600),'1:4 (4:1)');
+ assert.equal(fmt(600,2400),'1:4 (1:4)');
+ assert.equal(fmt(1920,1200),'1:1.6 (16:10)');
+ assert.equal(fmt(1280,1024),'1:1.25 (5:4)');
+ assert.equal(fmt(500,500),'1:1 (1:1)');
+ assert.equal(fmt(1200,712),'1:1.69');
+ assert.equal(fmt(1024,623),'1:1.64');
+ assert.equal(fmt(2560,1080),'1:2.37');
+ assert.equal(fmt(700,500),'1:1.4');
  assert.equal(fmt(523,1000),'1:1.91');
- assert.equal(fmt(1900,1000),'19:10');
- assert.equal(fmt(1901,1000),'1.9:1');
+ for(const [w,h] of [[1920,1080],[1200,712],[523,1000],[2400,600],[777,333]]) assert.match(fmt(w,h),/^1:\d/);
  assert.equal(fmt(0,100),'');
  assert.equal(fmt(100,''),'');
 });
@@ -185,7 +180,7 @@ test('list card hides the date line when metadata has no date',()=>{
  run(`__row.__imvAssignListMeta({width:3000,height:2000,date:'2024-05-01'})`);
  assert.equal(dateEl.style.display,'');
  assert.equal(dateEl.textContent,'2024-05-01');
- assert.equal(run('__row.children[1].children[1].textContent'),'3000 x 2000 (3:2)');
+ assert.equal(run('__row.children[1].children[1].textContent'),'3000 × 2000 · 1:1.5 (3:2)');
 });
 
 test('extension-less, blob and failed rows stay listed unless proven non-image',()=>{
