@@ -12,7 +12,7 @@ import { loadServiceWorker } from './sw-harness.mjs';
 const require = createRequire(import.meta.url);
 require('../modules/shared.js');
 const { toListMetadata } = globalThis.ImageMetaShared;
-const FIXTURE_DIR = '/mnt/nas/tmp/rawgraph-work/metadata-fixtures/';
+const FIXTURE_DIR = new URL('./fixtures/', import.meta.url).pathname;
 
 // ---------- generated test images ----------
 const crcTable = new Uint32Array(256).map((_, n) => { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1; return c >>> 0; });
@@ -109,7 +109,7 @@ const listRequest = (listener, url, sender = {}) =>
 async function cases() {
   const out = [];
   const names = (await readdir(FIXTURE_DIR).catch(() => [])).filter((n) => /\.jpe?g$/i.test(n));
-  assert.ok(names.length >= 2, 'real JPEG fixtures present');
+  assert.ok(names.length >= 2, 'JPEG fixtures present in tests/fixtures');
   for (const n of names) out.push({ name: n, bytes: await readFile(FIXTURE_DIR + n), type: 'image/jpeg' });
   out.push({ name: 'jpeg-icc-over-64k', bytes: makeBigHeaderJpeg(out[0].bytes), type: 'image/jpeg' });
   out.push({ name: 'png-xmp', bytes: makePng(), type: 'image/png' });
@@ -167,7 +167,7 @@ test('P1 SW listOnly: Range 206 and 200-stream-cancel give the full-parse list m
 });
 
 test('P1 prefix results are cached under a separate key; details still fetch the full body', async () => {
-  const bytes = await readFile(FIXTURE_DIR + 'Landscape_6.jpg');
+  const bytes = await readFile(FIXTURE_DIR + 'photo-a.jpg');
   const server = makeServer(bytes);
   const { listener, ctx } = await loadServiceWorker({ fetch: server.fetch });
   const url = 'https://img.test/a.jpg';
@@ -189,7 +189,7 @@ test('P1 prefix results are cached under a separate key; details still fetch the
 });
 
 test('P1 a 64 KiB+ JPEG header grows the Range window by declared segment lengths', async () => {
-  const bytes = makeBigHeaderJpeg(await readFile(FIXTURE_DIR + 'Portrait_1.jpg'));
+  const bytes = makeBigHeaderJpeg(await readFile(FIXTURE_DIR + 'photo-b.jpg'));
   const server = makeServer(bytes);
   const { listener } = await loadServiceWorker({ fetch: server.fetch });
   const res = await listRequest(listener, 'https://img.test/icc.jpg');
@@ -214,7 +214,7 @@ test('P1 TIFF/unknown and WebP with EXIF/XMP fall back to a full body; HTTP erro
 });
 
 test('P1 a 200 response advertising more than 64 MiB still yields list metadata from its header', async () => {
-  const head = await readFile(FIXTURE_DIR + 'Portrait_1.jpg');
+  const head = await readFile(FIXTURE_DIR + 'photo-b.jpg');
   let served = 0;
   const fetch = async () => new Response(new ReadableStream({
     pull(c) { const part = head.subarray(served, served + 4096); served += part.length; if (part.length) c.enqueue(new Uint8Array(part)); else c.close(); }

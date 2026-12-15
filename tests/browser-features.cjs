@@ -1,6 +1,6 @@
 // Real Chromium click-through of prefs, fielded search, multi-select and shortcuts.
 const {createRequire}=require('node:module');
-const requirePw=createRequire(process.env.PLAYWRIGHT_PACKAGE || '/home/hermes/tools/pw/package.json');
+const requirePw=createRequire(process.env.PLAYWRIGHT_PACKAGE || require('node:path').join(process.cwd(),'package.json'));
 const {chromium}=requirePw('playwright');
 const assert=require('node:assert/strict');
 const fs=require('node:fs');

@@ -1,7 +1,7 @@
 // End-to-end benchmark using generated 3840x2561 JPEGs and the real MV3 worker.
 // EXTENSION_PATH points to a comparison checkout; BASELINE=1 permits old layout.
 const {createRequire}=require('node:module');
-const {chromium}=createRequire(process.env.PLAYWRIGHT_PACKAGE || '/home/hermes/tools/pw/package.json')('playwright');
+const {chromium}=createRequire(process.env.PLAYWRIGHT_PACKAGE || require('node:path').join(process.cwd(),'package.json'))('playwright');
 const fs=require('node:fs'),path=require('node:path'),os=require('node:os'),http=require('node:http'),assert=require('node:assert/strict');
 (async()=>{
  const root=process.env.EXTENSION_PATH || path.resolve(__dirname,'..');

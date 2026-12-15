@@ -4,7 +4,7 @@
 //     non-images, progress messages, second export refused), (c) re-injection into a tab
 //     opened before an extension reload. Local fixture server only; run headless.
 const {createRequire}=require('node:module');
-const requirePw=createRequire(process.env.PLAYWRIGHT_PACKAGE || '/home/hermes/tools/pw/package.json');
+const requirePw=createRequire(process.env.PLAYWRIGHT_PACKAGE || require('node:path').join(process.cwd(),'package.json'));
 const {chromium}=requirePw('playwright');
 const assert=require('node:assert/strict');
 const fs=require('node:fs');
@@ -14,7 +14,7 @@ const http=require('node:http');
 const zlib=require('node:zlib');
 const {execFileSync}=require('node:child_process');
 
-const FIXTURES=process.env.IMV_JPEG_FIXTURES || '/mnt/nas/tmp/rawgraph-work/metadata-fixtures';
+const FIXTURES=process.env.IMV_JPEG_FIXTURES || path.join(__dirname,'fixtures');
 const PREFIX=64*1024;
 
 // --- fixtures -------------------------------------------------------------------------
@@ -44,8 +44,8 @@ function withExif(jpeg,make,date){
  const seg=Buffer.alloc(4);seg[0]=0xff;seg[1]=0xe1;seg.writeUInt16BE(payload.length+2,2);
  return Buffer.concat([jpeg.subarray(0,2),seg,payload,jpeg.subarray(2)]);
 }
-const landscape=withExif(fs.readFileSync(path.join(FIXTURES,'Landscape_6.jpg')),'TestCam','2024:05:06 07:08:09');
-const portrait=withExif(fs.readFileSync(path.join(FIXTURES,'Portrait_1.jpg')),'TestCam','2023:11:12 13:14:15');
+const landscape=withExif(fs.readFileSync(path.join(FIXTURES,'photo-a.jpg')),'TestCam','2024:05:06 07:08:09');
+const portrait=withExif(fs.readFileSync(path.join(FIXTURES,'photo-b.jpg')),'TestCam','2023:11:12 13:14:15');
 const bigPng=makePng(600,400,7);
 const tinyPng=makePng(2,2,3);
 const FILES={

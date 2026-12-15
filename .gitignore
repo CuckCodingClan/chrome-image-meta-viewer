@@ -1,6 +1,8 @@
-Thumbs.db
 .DS_Store
 node_modules/
-test-results/
+package.json
+package-lock.json
 playwright-report/
+test-results/
+Thumbs.db
 *.zip

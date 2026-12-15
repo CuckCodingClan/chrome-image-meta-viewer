@@ -98,12 +98,12 @@ test('larger variants still win and unrelated images remain separate', () => {
 });
 
 test('unloaded Flickity full-size image wins over loaded thumbnail in either DOM order',()=>{
- const lazy=element('img',{'data-flickity-lazyload':'https://cache.willhaben.at/mmo/0/167/387/2360_-2093858922.jpg'},{alt:'Bild 3 von 4',naturalWidth:0,naturalHeight:0});
- const thumb=element('img',{}, {src:'https://cache.willhaben.at/mmo/0/167/387/2360_-2093858922_thumb.jpg',naturalWidth:88,naturalHeight:75});
+ const lazy=element('img',{'data-flickity-lazyload':'https://cdn.example.test/listing/2360-photo.jpg'},{alt:'Image 3 of 4',naturalWidth:0,naturalHeight:0});
+ const thumb=element('img',{}, {src:'https://cdn.example.test/listing/2360-photo_thumb.jpg',naturalWidth:88,naturalHeight:75});
  for(const elements of [[lazy,thumb],[thumb,lazy]]){
   const images=scanner().collectImages(documentFor(elements));
   assert.equal(images.length,1);
-  assert.equal(images[0].src,'https://cache.willhaben.at/mmo/0/167/387/2360_-2093858922.jpg');
+  assert.equal(images[0].src,'https://cdn.example.test/listing/2360-photo.jpg');
  }
 });
 
