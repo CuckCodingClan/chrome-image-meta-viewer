@@ -188,7 +188,7 @@ test('list card hides the date line when metadata has no date',()=>{
  assert.equal(run('__row.children[1].children[1].textContent'),'3000 x 2000 (3:2)');
 });
 
-test('extension-less, blob and failed rows stay listed unless proven non-image (R2)',()=>{
+test('extension-less, blob and failed rows stay listed unless proven non-image',()=>{
  const run=setup();
  const keep=(src,listMeta)=>run(`(()=>{const listMeta=${JSON.stringify(listMeta)};return shouldKeepListItem({img:{src:${JSON.stringify(src)},sourceKind:'img'},listMeta,normalizedType:normalizeListType(listMeta.fileType,${JSON.stringify(src)})})})()`);
  const empty={date:'',copyright:'',fileType:'',width:0,height:0,fileSize:0};

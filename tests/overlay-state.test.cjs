@@ -11,7 +11,7 @@ function slowStorage(stored) {
   return { sets, release: () => release(), async get(key) { await gate; return { [key]: stored }; }, async set(items) { sets.push(JSON.parse(JSON.stringify(items))); } };
 }
 
-test('late prefs do not overwrite what the user typed, and defaults are not saved first (R17)', async () => {
+test('late prefs do not overwrite what the user typed, and defaults are not saved first', async () => {
   const storage = slowStorage({ listSortKey: 'date', listSearchQuery: 'stored query', listWidth: 500 });
   const { run } = loadContent({ storage, images: [img(1)] });
   run('openOverlayWithPrefs()');
@@ -33,7 +33,7 @@ test('late prefs do not overwrite what the user typed, and defaults are not save
   assert.equal(saved?.listSortKey, 'date');
 });
 
-test('a second toggle while prefs load cancels the open (R18)', async () => {
+test('a second toggle while prefs load cancels the open', async () => {
   const storage = slowStorage({});
   const { run } = loadContent({ storage, images: [img(1)] });
   run('toggleOverlay(); toggleOverlay()');
@@ -45,7 +45,7 @@ test('a second toggle while prefs load cancels the open (R18)', async () => {
   assert.ok(run('Boolean(overlayRoot)'), 'the next click opens normally');
 });
 
-test('a click during the close animation reopens instead of being lost (R18)', async () => {
+test('a click during the close animation reopens instead of being lost', async () => {
   const { run } = loadContent({ images: [img(1)] });
   run('openOverlay()');
   await tick(5);
@@ -56,7 +56,7 @@ test('a click during the close animation reopens instead of being lost (R18)', a
   assert.ok(run('Boolean(overlayRoot) && !overlayClosing'));
 });
 
-test('context-menu open during the close animation selects the image without throwing (R18)', async () => {
+test('context-menu open during the close animation selects the image without throwing', async () => {
   const requested = [];
   let resolveDetail;
   const { run } = loadContent({ images: [img(1), img(2)], sendMessage: (msg) => {
@@ -78,7 +78,7 @@ test('context-menu open during the close animation selects the image without thr
   assert.equal(run('detailsEl'), null);
 });
 
-test('overlay removed by the page tears down the key handler; next toggle opens a new one (R19)', async () => {
+test('overlay removed by the page tears down the key handler; next toggle opens a new one', async () => {
   const { run, document } = loadContent({ images: [img(1), img(2)] });
   run('openOverlay()');
   await tick(5);
@@ -92,7 +92,7 @@ test('overlay removed by the page tears down the key handler; next toggle opens 
   assert.ok(run('Boolean(overlayRoot)') && run('overlayRoot') !== first && run('overlayRoot.isConnected'));
 });
 
-test('MutationObserver on documentElement notices the detach without a key press (R19)', async () => {
+test('MutationObserver on documentElement notices the detach without a key press', async () => {
   let callback;
   class MO { constructor(cb) { callback = cb; } observe() {} disconnect() {} }
   const { run } = loadContent({ images: [img(1)], MutationObserver: MO });
@@ -105,7 +105,7 @@ test('MutationObserver on documentElement notices the detach without a key press
   assert.equal(run('overlayRoot'), null);
 });
 
-test('no overlay on SVG/XML documents (R19)', () => {
+test('no overlay on SVG/XML documents', () => {
   const { run, document } = loadContent({ images: [img(1)] });
   document.documentElement.namespaceURI = 'http://www.w3.org/2000/svg';
   document.documentElement.tagName = 'SVG';
@@ -115,7 +115,7 @@ test('no overlay on SVG/XML documents (R19)', () => {
 });
 
 
-test('opening blurs a focused page input and focuses the panel; page inputs get no keystrokes (R11)', async () => {
+test('opening blurs a focused page input and focuses the panel; page inputs get no keystrokes', async () => {
   const { run, document } = loadContent({ images: [img(1), img(2)] });
   const pageInput = document.createElement('input');
   document.body.appendChild(pageInput);

@@ -9,7 +9,7 @@ function legacyBase64(bytes) {
   return btoa(binary);
 }
 
-test('P6 chunked base64 is byte-identical to the previous implementation', async () => {
+test('chunked base64 is byte-identical to the previous implementation', async () => {
   const { ctx } = await loadServiceWorker({ fetch: async () => { throw new Error('no fetch'); } });
   let seed = 7;
   const rand = () => { seed = (seed * 1103515245 + 12345) >>> 0; return seed >>> 24; };
@@ -28,7 +28,7 @@ test('P6 chunked base64 is byte-identical to the previous implementation', async
   }
 });
 
-test('P6 uses native Uint8Array.prototype.toBase64 when present', async () => {
+test('uses native Uint8Array.prototype.toBase64 when present', async () => {
   const { ctx } = await loadServiceWorker({ fetch: async () => { throw new Error('no fetch'); } });
   let used = 0;
   const proto = Uint8Array.prototype;

@@ -1,7 +1,7 @@
 (function attachImageMetaSearchQuery(globalScope) {
   // Query language for the image list search:
-  //   terms are whitespace-separated and ANDed; "quoted phrases"; -term negates;
-  //   field:value (substring), field>N, >=, <, <=, =, field:N..M (inclusive range).
+  // terms are whitespace-separated and ANDed; "quoted phrases"; -term negates;
+  // field:value (substring), field>N, >=, <, <=, =, field:N..M (inclusive range).
   const FIELD_ALIASES = {
     camera: "camera", make: "make", model: "model", lens: "lens", iso: "iso",
     f: "f", shutter: "shutter", exposure: "shutter", focal: "focal", date: "date",

@@ -41,7 +41,7 @@ export function parseAvifHeifInfo(arrayBuffer) {
 
   const majorBrand = readAscii(bytes, 8, 4);
   const brands = [majorBrand];
-  // Clamp the declared ftyp size: a bogus 0xFFFFFFFF would otherwise list the whole file as brands (R22).
+  // Clamp the declared ftyp size: a bogus 0xFFFFFFFF would otherwise list the whole file as brands.
   const ftypSize = Math.min(readU32(bytes, 0), MAX_FTYP_BYTES);
   for (let i = 16; i + 4 <= Math.min(bytes.length, ftypSize); i += 4) {
     brands.push(readAscii(bytes, i, 4));

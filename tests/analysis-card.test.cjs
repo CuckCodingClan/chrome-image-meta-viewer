@@ -39,7 +39,7 @@ function pointDownscale(data, width, height, w, h) {
   return out;
 }
 
-// The pre-round-4 metric: luma gradient >= 44 on the sample.
+// The previous metric: luma gradient >= 44 on the sample.
 function oldEdgeDensity(data, w, h) {
   const l = (i) => 0.2126 * data[i] + 0.7152 * data[i + 1] + 0.0722 * data[i + 2];
   let e = 0, n = 0;

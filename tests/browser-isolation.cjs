@@ -1,4 +1,4 @@
-// R10: the overlay must be immune to hostile page CSS, html filter, dir=rtl and
+// the overlay must be immune to hostile page CSS, html filter, dir=rtl and
 // page modal dialogs / fullscreen, and pages that never open it get no extension CSS.
 const {createRequire}=require('node:module');
 const {chromium}=createRequire(process.env.PLAYWRIGHT_PACKAGE || require('node:path').join(process.cwd(),'package.json'))('playwright');

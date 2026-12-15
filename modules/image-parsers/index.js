@@ -109,7 +109,7 @@ export function parseImageInfo(arrayBuffer, contentType = "") {
                           ? "ico"
                           : "");
 
-  // A parser bug or a hostile file must not fail the whole metadata response (R14): report the
+  // A parser bug or a hostile file must not fail the whole metadata response: report the
   // format with the error, the caller still has headers, EXIF and the image itself.
   try {
     if (format === "jpeg") return parseJpegInfo(view);

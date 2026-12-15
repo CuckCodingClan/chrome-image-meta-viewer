@@ -2,9 +2,9 @@
   // ZIP export progress and outcome for the overlay. Pure text formatting plus a
   // small controller that works on button references handed to it (no DOM lookups).
   // Contract with service_worker.js DOWNLOAD_IMAGES_ZIP:
-  //   progress message { type: "IMV_EXPORT_PROGRESS", done, total }
-  //   response { started, failed, total, timedOut?, failureReasons?: string[], error?, code? }
-  //   code "EXPORT_BUSY" when another export is running.
+  // progress message { type: "IMV_EXPORT_PROGRESS", done, total }
+  // response { started, failed, total, timedOut?, failureReasons?: string[], error?, code? }
+  // code "EXPORT_BUSY" when another export is running.
 
   const ELLIPSIS = "\u2026";
 

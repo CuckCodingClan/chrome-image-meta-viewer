@@ -1,6 +1,6 @@
 let overlayRoot = null;
 // Shadow host (child of <html>), its open shadow root and the top-layer
-// <dialog> that holds overlayRoot (modules/overlay-host.js, R10).
+// <dialog> that holds overlayRoot (modules/overlay-host.js).
 let overlayHost = null;
 let overlayShadow = null;
 let overlayLayer = null;
@@ -78,7 +78,7 @@ const detailMetadataCache = new Map();
 const detailMetadataInflight = new Map();
 let detailMetadataCacheBytes = 0;
 const DETAIL_METADATA_CACHE_BYTES = 24 * 1024 * 1024;
-// blob: images (R16/R22). The service worker cannot fetch a page's blob: URLs,
+// blob: images. The service worker cannot fetch a page's blob: URLs,
 // but this content script can (same document). The bytes go to the worker as
 // base64 (extension messages are JSON) and come back in the GET_IMAGE_METADATA
 // shape. The preview keeps using the blob: URL itself, so no data URL is made.
@@ -425,7 +425,7 @@ function isPageOnlyUrl(urlText) {
 }
 
 // Colour stats for the list sort. http(s) images: the service worker decodes a
-// small bitmap and answers with three numbers (P5). Fallback (SVG, decode
+// small bitmap and answers with three numbers. Fallback (SVG, decode
 // errors): the old full data-URL path. Neither answer goes into the detail cache.
 async function requestColorStats(srcUrl) {
   if (isPageOnlyUrl(srcUrl)) return computeColorStatsFromSource(srcUrl);
@@ -2791,7 +2791,7 @@ function closeOverlay() {
     if (rootToRemove.parentNode) rootToRemove.remove();
     if (hostToRemove?.parentNode) hostToRemove.remove();
     if (overlayRoot === rootToRemove) {
-      scopes?.dispose?.(); // Release scope frame cache, last frames and WebGL state (R5/P4).
+      scopes?.dispose?.(); // Release scope frame cache, last frames and WebGL state.
       overlayRoot = null;
       overlayHost = null;
       overlayShadow = null;

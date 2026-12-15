@@ -1,4 +1,4 @@
-// Regression tests for hostile/truncated inputs to the image parsers (R12, R13, R14, R22, P11).
+// Regression tests for hostile/truncated inputs to the image parsers.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { performance } from 'node:perf_hooks';
@@ -8,7 +8,7 @@ import { extractExif } from '../modules/exif.js';
 const ab = (b) => b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength);
 const timed = (fn) => { const t = performance.now(); const out = fn(); return { out, ms: performance.now() - t }; };
 
-// TIFF whose `entries` IFD0 entries all point at the same `count` SHORTs (audit probe exif-bomb-max/tiff-bomb).
+// TIFF whose `entries` IFD0 entries all point at the same `count` SHORTs.
 function tiffBomb(entries, count, firstTag = 0x1000) {
   const buf = Buffer.alloc(Math.max(8 + 2 + entries * 12 + 4, count * 2));
   buf.write('II'); buf.writeUInt16LE(42, 2); buf.writeUInt32LE(8, 4); buf.writeUInt16LE(entries, 8);
@@ -23,7 +23,7 @@ function jpegWithApp1(payload) {
   return Buffer.concat([Buffer.from([0xff, 0xd8]), app1, payload, Buffer.from([0xff, 0xd9])]);
 }
 
-test('R12: 60 KB EXIF bomb JPEG stays small and fast', () => {
+test('60 KB EXIF bomb JPEG stays small and fast', () => {
   const jpg = jpegWithApp1(Buffer.concat([Buffer.from('Exif\0\0'), tiffBomb(5000, 12000)]));
   assert.ok(jpg.length < 65536);
   const { out, ms } = timed(() => extractExif(ab(jpg)));
@@ -38,7 +38,7 @@ test('R12: 60 KB EXIF bomb JPEG stays small and fast', () => {
   assert.equal(summarized.first.length, 8);
 });
 
-test('R12: 128 KiB TIFF bomb is bounded in both parsers', () => {
+test('128 KiB TIFF bomb is bounded in both parsers', () => {
   const tif = ab(tiffBomb(1000, 65536, 0x3000));
   const exif = timed(() => extractExif(tif));
   assert.ok(exif.ms < 100, `extractExif took ${exif.ms} ms`);
@@ -48,7 +48,7 @@ test('R12: 128 KiB TIFF bomb is bounded in both parsers', () => {
   assert.equal(info.out.format, 'tiff');
 });
 
-test('R12: honest large values within the budget are kept in full', () => {
+test('honest large values within the budget are kept in full', () => {
   // 20 000 StripOffsets LONGs (80 KB of real data) must not be summarized.
   const count = 20000;
   const buf = Buffer.alloc(8 + 2 + 12 + 4 + count * 4);
@@ -82,7 +82,7 @@ function tiffWithUndefined(entries) {
   return Buffer.concat([head, ...data]);
 }
 
-test('P11: MakerNote becomes a lossless hex string, text-like UNDEFINED tags stay readable', () => {
+test('MakerNote becomes a lossless hex string, text-like UNDEFINED tags stay readable', () => {
   const maker = Buffer.alloc(40000);
   for (let i = 0; i < maker.length; i += 1) maker[i] = (i * 131 + 7) & 0xff;
   const comment = Buffer.concat([Buffer.from('ASCII\0\0\0Hello comment'), Buffer.alloc(240)]);
@@ -113,7 +113,7 @@ function pngWithChunks(chunks) {
 }
 const itxtXmp = (xml) => Buffer.concat([Buffer.from('XML:com.adobe.xmp\0\0\0\0\0'), Buffer.from(xml)]);
 
-test('R13: crafted XMP openers parse in linear time', async () => {
+test('crafted XMP openers parse in linear time', async () => {
   const { parseXmpFields } = await import('../modules/image-parsers/metadata-text.js');
   for (const unit of ['<dc:title>', '<crs:Exposure2012 ', '<dc:subject>', '<![CDATA[', '<']) {
     const xml = unit.repeat(Math.ceil((512 * 1024) / unit.length));
@@ -130,7 +130,7 @@ test('R13: crafted XMP openers parse in linear time', async () => {
   assert.equal(info.out.xmp, 'Yes');
 });
 
-test('R13: real-world 5 MiB Photoshop XMP still parses completely', async () => {
+test('real-world 5 MiB Photoshop XMP still parses completely', async () => {
   const head = '<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF><rdf:Description crs:Exposure2012="+0.35" crs:Contrast2012="+10">'
     + '<dc:title><rdf:Alt><rdf:li xml:lang="x-default">Title &amp; <![CDATA[more]]></rdf:li></rdf:Alt></dc:title>'
     + '<photoshop:DocumentAncestors><rdf:Bag>';
@@ -157,7 +157,7 @@ test('R13: real-world 5 MiB Photoshop XMP still parses completely', async () => 
   }
 });
 
-test('R13: XMP text per file is capped across chunks', async () => {
+test('XMP text per file is capped across chunks', async () => {
   const { createXmpBudget, parseXmpWithBudget, MAX_XMP_CHARS_PER_FILE } = await import('../modules/image-parsers/metadata-text.js');
   assert.ok(MAX_XMP_CHARS_PER_FILE >= 8 * 1048576, 'real Photoshop XMP must fit');
   const budget = createXmpBudget(100);
@@ -166,7 +166,7 @@ test('R13: XMP text per file is capped across chunks', async () => {
   assert.deepEqual(parseXmpWithBudget('<dc:title><rdf:li>c</rdf:li></dc:title>', budget), {});
 });
 
-// Seeds from audit/probes/fuzz-throws.mjs plus AVIF; truncations and seeded byte flips must never throw.
+// Seeds: one valid file per format plus AVIF; truncations and seeded byte flips must never throw.
 const fuzzSeeds = {
   gif: Buffer.concat([Buffer.from('GIF89a'), Buffer.from([1, 0, 1, 0, 0x80, 0, 0]), Buffer.alloc(6),
     Buffer.from([0x21, 0xf9, 4, 0, 10, 0, 0, 0, 0x21, 0xff, 11]), Buffer.from('NETSCAPE2.0'), Buffer.from([3, 1, 0, 0, 0]),
@@ -183,7 +183,7 @@ const fuzzSeeds = {
       box('iprp', box('ipco', Buffer.concat([box('ispe', Buffer.from([0, 0, 0, 0, 0, 0, 0, 9, 0, 0, 0, 8])), box('pixi', Buffer.from([0, 0, 0, 0, 3, 8, 8, 8]))])))]))]); })()
 };
 
-test('R14: truncated and mutated files never make a parser throw', () => {
+test('truncated and mutated files never make a parser throw', () => {
   let seed = 1;
   const rnd = () => ((seed = (seed * 1103515245 + 12345) & 0x7fffffff) / 0x7fffffff);
   const failures = [];
@@ -206,7 +206,7 @@ test('R14: truncated and mutated files never make a parser throw', () => {
   assert.deepEqual(failures.slice(0, 5), []);
 });
 
-test('R14: the audit GIF/BMP truncation cases return partial info', () => {
+test('truncated GIF/BMP cases return partial info', () => {
   const gif = Buffer.alloc(14); gif.write('GIF89a'); gif.writeUInt16LE(3, 6); gif.writeUInt16LE(2, 8); gif[13] = 0x21;
   assert.equal(parseImageInfo(ab(gif), 'image/gif').width, 3);
   const gif10 = Buffer.alloc(10); gif10.write('GIF89a');
@@ -216,7 +216,7 @@ test('R14: the audit GIF/BMP truncation cases return partial info', () => {
   assert.equal(info.width, 5); assert.equal(info.height, 4); assert.equal(info.compression, 'BI_RGB'); assert.equal(info._error, undefined);
 });
 
-test('R22: AVIF ftyp with a huge declared size is clamped', async () => {
+test('AVIF ftyp with a huge declared size is clamped', async () => {
   const { parseAvifHeifInfo } = await import('../modules/image-parsers/avif-heif.js');
   const bytes = Buffer.alloc(32 * 1048576);
   bytes.writeUInt32BE(0xffffffff, 0); bytes.write('ftypavif', 4);

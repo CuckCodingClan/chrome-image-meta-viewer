@@ -110,7 +110,7 @@ test('ZIP export aborts aggregate unknown-length streams before ZIP/base64 alloc
   const result = await new Promise(resolve => listener({type: 'DOWNLOAD_IMAGES_ZIP', images:
     [1,2,3].map(i => ({src: `https://example.test/${i}.png`}))}, {}, resolve));
   assert.match(result.error, /16 MiB total archive limit/);
-  // Export fetches run four at a time (R15), so all three may start before the limit trips.
+  // Export fetches run four at a time, so all three may start before the limit trips.
   assert.ok(calls >= 2 && calls <= 3); assert.equal(downloads, 0);
   assert.equal(canceled, true); assert.equal(released, true);
 });
@@ -140,7 +140,7 @@ test('ZIP export includes summaries in its limit and still downloads small archi
 });
 
 test('ZIP summary bytes can push otherwise fitting image data over aggregate cap', async () => {
-  // PNG signature: since R16 the export rejects bodies that are not images.
+  // PNG signature: the export rejects bodies that are not images.
   const body = new Uint8Array(16 * 1024 * 1024 - 200); body.set([137,80,78,71,13,10,26,10]);
   const {ctx, listener} = await worker(async () => new Response(body));
   let downloads = 0;
@@ -288,7 +288,7 @@ test('synthetic benchmark: repeated real handler list/detail/color navigation', 
   t.diagnostic(`SYNTHETIC 240 real handler calls, 8 images, 64KiB PNG, 2ms fetch delay: uncached=${JSON.stringify(uncached)} cached=${JSON.stringify(cached)}`);
 });
 
-test('R14: a throwing image parser degrades to partial metadata in details and ZIP export', async () => {
+test('a throwing image parser degrades to partial metadata in details and ZIP export', async () => {
   const {ctx, listener} = await worker(async () => pngResponse());
   ctx.parseImageInfo = () => { throw new RangeError('Offset is outside the bounds of the DataView'); };
   const meta = await metadata(listener, 'https://example.test/broken.png');

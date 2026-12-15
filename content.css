@@ -26,7 +26,7 @@
   inset: 0;
   background: var(--imv-color-backdrop);
   opacity: 0;
-  /* Static blur: only opacity animates, so the blur is not re-rasterized per frame. */
+ /* Static blur: only opacity animates, so the blur is not re-rasterized per frame. */
   backdrop-filter: blur(6px);
   -webkit-backdrop-filter: blur(6px);
   transition: opacity 0.25s ease;
@@ -339,7 +339,7 @@
 .imv-preview-modes {
   order: -1;
   flex: none;
-  /* Shrink to the pills so the colour panel (anchored right) opens under the cog. */
+ /* Shrink to the pills so the colour panel (anchored right) opens under the cog. */
   align-self: flex-start;
   max-width: 100%;
   position: relative;

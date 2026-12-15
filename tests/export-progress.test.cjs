@@ -78,7 +78,7 @@ test('controller disables tracked buttons, shows progress, restores label/state 
 });
 
 function img(i) { return { src: `https://example.test/img-${i}.jpg`, width: 10, height: 10, sourceKind: 'img' }; }
-// The overlay renders inside the host's shadow root (R10); search there and in the document.
+// The overlay renders inside the host's shadow root; search there and in the document.
 const findButton = (document, text) => {
   const host = document.documentElement.querySelectorAll('#imv-overlay-host')[0];
   const scopes = [host?.shadowRoot, document.documentElement].filter(Boolean);

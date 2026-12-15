@@ -102,7 +102,7 @@ test('content.js applies loaded prefs to list state and module selections',()=>{
  assert.equal(saved.scopeType,'waveform');assert.equal(saved.previewMode,'alpha');assert.equal(saved.listWidth,500);assert.deepEqual([...saved.listTypeFilters],['png']);
 });
 
-test('late prefs keep fields the user changed before they arrived (R17)',()=>{
+test('late prefs keep fields the user changed before they arrived',()=>{
  const before={listSortKey:'fileName',listSearchQuery:'',listTypeFilters:null,listWidth:340};
  const current={listSortKey:'fileName',listSearchQuery:'abc',listTypeFilters:null,listWidth:340};
  assert.deepEqual(P.changedFields(before,current),['listSearchQuery']);

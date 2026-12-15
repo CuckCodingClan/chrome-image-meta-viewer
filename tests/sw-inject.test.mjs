@@ -1,4 +1,4 @@
-// R9: toolbar/context-menu clicks re-inject content scripts into tabs left without one.
+// toolbar/context-menu clicks re-inject content scripts into tabs left without one.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { loadServiceWorker } from './sw-harness.mjs';
@@ -25,12 +25,12 @@ function setup({ failFirst = true, injectFails = false, runFunc = false } = {}) 
   return { chrome, calls };
 }
 
-test('R9 action click injects manifest content scripts and retries when no receiver exists', async () => {
+test('action click injects manifest content scripts and retries when no receiver exists', async () => {
   const { chrome, calls } = setup();
   const w = await loadServiceWorker({ fetch: async () => {}, chrome });
   await w.listeners.action({ id: 5 });
   const cs = w.manifest.content_scripts[0];
-  // The overlay CSS lives in its shadow root (R10): nothing is injected into the page.
+  // The overlay CSS lives in its shadow root: nothing is injected into the page.
   assert.equal(cs.css, undefined);
   assert.deepEqual(calls, [
     ['send', 5, 'TOGGLE_IMAGE_META_OVERLAY'],
@@ -41,7 +41,7 @@ test('R9 action click injects manifest content scripts and retries when no recei
   assert.ok(w.manifest.permissions.includes('scripting'));
 });
 
-test('R9 context menu retries after injection; live tabs are not re-injected; blocked pages do not throw', async () => {
+test('context menu retries after injection; live tabs are not re-injected; blocked pages do not throw', async () => {
   const a = setup();
   const w = await loadServiceWorker({ fetch: async () => {}, chrome: a.chrome });
   await w.listeners.contextMenu({ menuItemId: 'imv-open-image-metadata', srcUrl: 'https://x.test/a.png' }, { id: 9 });
@@ -59,7 +59,7 @@ test('R9 context menu retries after injection; live tabs are not re-injected; bl
 });
 
 
-test('R9 re-injection first removes overlays left by the orphaned previous script', async () => {
+test('re-injection first removes overlays left by the orphaned previous script', async () => {
   const removed = [];
   const stale = [{ remove() { removed.push('a'); } }, { remove() { removed.push('b'); } }];
   const document = { querySelectorAll: (sel) => (sel.includes('#imv-overlay-host') ? stale : []) };

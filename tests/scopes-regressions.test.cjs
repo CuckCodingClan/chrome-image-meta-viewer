@@ -1,5 +1,5 @@
 'use strict';
-// Round 2 scope/preview fixes: theme scoping, stale-frame handling, disposal,
+// Scope/preview regressions: theme scoping, stale-frame handling, disposal,
 // readback size, fullscreen mirror. Browser parity is covered by gpu-*.cjs.
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -28,7 +28,7 @@ function loadScopes(extra = {}) {
 }
 module.exports = { loadScopes };
 
-// P14 --------------------------------------------------------------------
+// --------------------------------------------------------------------
 test('theme variables are declared on the overlay root, not on the page :root', () => {
   const css = fs.readFileSync(path.join(__dirname, '../content.css'), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
   assert.ok(!/(^|[\s,}]):root\b/.test(css), 'content.css must not style the page :root');
@@ -62,7 +62,7 @@ test('scope background is read from the overlay root once, with a default when a
   assert.equal(empty.fills[0], '#1b1e22');
 });
 
-// P13 --------------------------------------------------------------------
+// --------------------------------------------------------------------
 test('backdrop animates opacity only and keeps one static blur', () => {
   const css = fs.readFileSync(path.join(__dirname, '../content.css'), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
   const rules = [...css.matchAll(/([^{}]*\.imv-backdrop[^{}]*)\{([^}]*)\}/g)];
@@ -76,7 +76,7 @@ test('backdrop animates opacity only and keeps one static blur', () => {
   assert.deepEqual([...blurs], ['blur(6px)'], 'only the base rule sets the (static) blur');
 });
 
-// P7 ---------------------------------------------------------------------
+// --------------------------------------------------------------------
 const LEGACY = path.join(__dirname, 'fixtures/legacy-8f9a828');
 function loadPreviewModes(file, mode, pixels) {
   let output = null;
@@ -167,7 +167,7 @@ test('fullscreen preview copies the preview canvas instead of a synchronous PNG 
   assert.equal(run('fullscreenImageOverlayEl'), null, 'second toggle closes');
 });
 
-// R1 ---------------------------------------------------------------------
+// --------------------------------------------------------------------
 function scopeSwitcherHarness({ readable = true, hint = '' } = {}) {
   const events = [], ops = [], timers = new Map();
   let id = 0;
@@ -200,7 +200,7 @@ function scopeSwitcherHarness({ readable = true, hint = '' } = {}) {
   return h;
 }
 
-test('unreadable pixels clear the carried frame and show a visible reason (R1)', () => {
+test('unreadable pixels clear the carried frame and show a visible reason', () => {
   const h = scopeSwitcherHarness({ readable: false, hint: 'served as application/octet-stream' });
   h.rerender(true);
   assert.equal(h.note.hidden, false);
@@ -213,7 +213,7 @@ test('unreadable pixels clear the carried frame and show a visible reason (R1)',
   assert.equal(h.timers.size, 0, 'no HQ refinement of an unreadable image');
 });
 
-test('preview load failure (404/CSP) marks the scope unavailable even after a carried frame (R1)', () => {
+test('preview load failure (404/CSP) marks the scope unavailable even after a carried frame', () => {
   const h = scopeSwitcherHarness({ hint: 'HTTP 404' });
   h.listeners.error.forEach(fn => fn());
   assert.equal(h.note.textContent, 'Pixels unavailable: image failed to load (HTTP 404)');
@@ -221,7 +221,7 @@ test('preview load failure (404/CSP) marks the scope unavailable even after a ca
   assert.ok(h.ops.some(op => op[0] === 'fillRect'));
 });
 
-test('a readable image after an unavailable one hides the note and renders normally (R1)', () => {
+test('a readable image after an unavailable one hides the note and renders normally', () => {
   const h = scopeSwitcherHarness({ readable: false });
   h.rerender(false);
   assert.equal(h.note.hidden, false);
@@ -235,7 +235,7 @@ test('a readable image after an unavailable one hides the note and renders norma
   assert.equal(h.events.at(-1).quality, 'hq');
 });
 
-test('scope card owns a hidden status note element (R1)', () => {
+test('scope card owns a hidden status note element', () => {
   const made = [];
   const el = tag => { const e = { tag, children: [], dataset: {}, style: {}, attributes: {}, classList: { add() {}, remove() {}, toggle() {}, contains: () => false },
     setAttribute(k, v) { this.attributes[k] = v; }, removeAttribute() {}, addEventListener() {}, appendChild(c) { this.children.push(c); return c; },
@@ -249,7 +249,7 @@ test('scope card owns a hidden status note element (R1)', () => {
   assert.equal(note.attributes.role, 'status');
 });
 
-test('pixel preview modes on a tainted image show the real image instead of a stale frame (R1)', () => {
+test('pixel preview modes on a tainted image show the real image instead of a stale frame', () => {
   const draws = [];
   const readCtx = { drawImage() {}, getImageData() { throw Object.assign(new Error('x'), { name: 'SecurityError' }); } };
   const context = vm.createContext({ document: { createElement: () => ({ getContext: () => readCtx }) } });
@@ -270,7 +270,7 @@ test('pixel preview modes on a tainted image show the real image instead of a st
   assert.equal(api.getLastRenderError(), '');
 });
 
-test('missing inline pixel copy is explained by fetch status, type, size or blob (R1)', () => {
+test('missing inline pixel copy is explained by fetch status, type, size or blob', () => {
   const { run } = setupContent();
   const d = (src, fetchInfo, imageDataUrl = '') => run(`describeMissingPixelCopy(${JSON.stringify({ src })}, ${JSON.stringify({ fetchInfo, imageDataUrl })})`);
   assert.equal(d('https://a.test/x.jpg', { ok: true, contentType: 'image/jpeg' }, 'data:image/jpeg;base64,AA'), '');
@@ -282,7 +282,7 @@ test('missing inline pixel copy is explained by fetch status, type, size or blob
   assert.equal(d('https://a.test/x.jpg', { ok: true, contentType: 'image/jpeg' }), '');
 });
 
-// R5 / P4 ----------------------------------------------------------------
+// --------------------------------------------------------------------
 function listenerTarget(name) {
   const live = new Set();
   return { name, live, addEventListener(type, fn, opts) {
@@ -307,7 +307,7 @@ function cardDom(overlayRoot) {
   return { createElement: el };
 }
 
-test('detached scope cards leave no document listeners; outside-click only while settings are open (R5)', () => {
+test('detached scope cards leave no document listeners; outside-click only while settings are open', () => {
   const documentTarget = listenerTarget('document');
   const overlayRoot = listenerTarget('overlay');
   const dom = cardDom(overlayRoot);
@@ -343,7 +343,7 @@ test('detached scope cards leave no document listeners; outside-click only while
   assert.equal(overlayRoot.live.size, 0);
 });
 
-test('dispose clears the scope frame cache and last frames, and disposes the GPU backend (P4)', () => {
+test('dispose clears the scope frame cache and last frames, and disposes the GPU backend', () => {
   let gpuDisposed = 0;
   const h = loadScopes({ ImageMetaScopeGpu: { dispose() { gpuDisposed += 1; } } });
   const pixels = new Uint8ClampedArray(23 * 13 * 4).fill(128);
@@ -362,7 +362,7 @@ test('dispose clears the scope frame cache and last frames, and disposes the GPU
   assert.doesNotThrow(() => loadScopes().scopes.dispose(), 'dispose without a GPU backend');
 });
 
-test('GPU dispose drops context, buffers and CPU arrays; next render re-initializes (P4)', () => {
+test('GPU dispose drops context, buffers and CPU arrays; next render re-initializes', () => {
   const calls = [];
   const makeGl = () => ({
     VERTEX_SHADER: 1, FRAGMENT_SHADER: 2, ARRAY_BUFFER: 3, DYNAMIC_DRAW: 4, COLOR_BUFFER_BIT: 5, FLOAT: 6, TRIANGLES: 7, BLEND: 8, DITHER: 9, ONE: 1, ONE_MINUS_SRC_ALPHA: 10,
@@ -391,7 +391,7 @@ test('GPU dispose drops context, buffers and CPU arrays; next render re-initiali
   assert.doesNotThrow(() => { gpu.dispose(); gpu.dispose(); });
 });
 
-test('closing the overlay disposes scope and GPU state (R5/P4 hook)', async () => {
+test('closing the overlay disposes scope and GPU state', async () => {
   let disposed = 0;
   const { run } = setupContent({ ImageMetaScopes: { dispose() { disposed += 1; } } });
   run(`overlayRoot = { classList: { remove() {}, add() {} }, parentNode: null }; panelEl = null; closeOverlay();`);
@@ -400,8 +400,8 @@ test('closing the overlay disposes scope and GPU state (R5/P4 hook)', async () =
   assert.equal(run('overlayRoot'), null);
 });
 
-// P12 --------------------------------------------------------------------
-test('fullscreen scope redraws on scope-rendered and during transitions only, not every idle frame (P12)', () => {
+// --------------------------------------------------------------------
+test('fullscreen scope redraws on scope-rendered and during transitions only, not every idle frame', () => {
   const raf = new Map(); let id = 0, now = 0, animating = false;
   const resize = listenerTarget('window');
   const { run } = setupContent({
@@ -443,7 +443,7 @@ test('fullscreen scope redraws on scope-rendered and during transitions only, no
   assert.equal(resize.live.size, 0, 'resize listener removed on close');
 });
 
-// P8 ---------------------------------------------------------------------
+// --------------------------------------------------------------------
 const crypto = require('node:crypto');
 const { renderer, syntheticPixels } = require('./scopes-benchmark.cjs');
 
@@ -468,7 +468,7 @@ function rowSample(full, w, h) {
   return r.api.sampleImageRows(r.image, 'hq');
 }
 
-test('row-only readback reproduces every pixel the traces read, at a fraction of the bytes (P8)', () => {
+test('row-only readback reproduces every pixel the traces read, at a fraction of the bytes', () => {
   for (const [w, h] of [[23, 13], [1901, 191], [2800, 1800], [1200, 800], [97, 400], [5, 1]]) {
     const full = syntheticPixels(w, h);
     const r = rowReadbackHarness(full, w, h);
@@ -493,7 +493,7 @@ test('row-only readback reproduces every pixel the traces read, at a fraction of
 });
 
 for (const scope of ['waveform', 'vectorscope']) {
-  test(`${scope} CPU trace from row-only readback is identical to the full readback (P8)`, () => {
+  test(`${scope} CPU trace from row-only readback is identical to the full readback`, () => {
     for (const [w, h] of [[23, 13], [1901, 191], [2800, 1800], [1200, 800], [97, 400]]) {
       const full = syntheticPixels(w, h);
       const s = rowSample(full, w, h);
@@ -509,7 +509,7 @@ for (const scope of ['waveform', 'vectorscope']) {
   });
 }
 
-test('histogram uses the fast sample and traces use row-only samples in the scope switcher (P8)', () => {
+test('histogram uses the fast sample and traces use row-only samples in the scope switcher', () => {
   const calls = [];
   const sampler = { width: 1, height: 1, getContext: () => ({ drawImage() {},
     getImageData(x, y, w, h) { calls.push([sampler.width, sampler.height, y, h]); return { data: new Uint8ClampedArray(w * h * 4).fill(100) }; } }) };
@@ -601,7 +601,7 @@ function loadGpu(file, glFactory) {
 }
 
 for (const kind of ['waveform', 'vectorscope']) {
-  test(`GPU ${kind} vertex stream matches the legacy backend, instanced and fallback, full and row-only (P8)`, () => {
+  test(`GPU ${kind} vertex stream matches the legacy backend, instanced and fallback, full and row-only`, () => {
     for (const [w, h] of [[23, 13], [1901, 191], [2800, 1800], [5, 1]]) {
       const full = syntheticPixels(w, h);
       const rows = rowSample(full, w, h);
@@ -626,7 +626,7 @@ for (const kind of ['waveform', 'vectorscope']) {
   });
 }
 
-test('GPU upload per render is one compact segment record with instancing (P8)', () => {
+test('GPU upload per render is one compact segment record with instancing', () => {
   let uploaded = 0;
   const factory = () => { const r = recordingGl({ instanced: true }); const sub = r.gl.bufferSubData; r.gl.bufferSubData = (t, o, d) => { uploaded += d.byteLength; sub(t, o, d); }; return r; };
   const { gpu } = loadGpu(path.join(__dirname, '../modules/scope-gpu.js'), factory);
@@ -636,7 +636,7 @@ test('GPU upload per render is one compact segment record with instancing (P8)',
   assert.equal(uploaded, segments * 6 * 4, 'six floats per segment (legacy: 48)');
 });
 
-test('invalid rowSlots or a short compact buffer fall back to null, never a wrong trace (P8)', () => {
+test('invalid rowSlots or a short compact buffer fall back to null, never a wrong trace', () => {
   const { gpu } = loadGpu(path.join(__dirname, '../modules/scope-gpu.js'), () => recordingGl({ instanced: true }));
   const w = 100, h = 200, full = syntheticPixels(w, h), rows = rowSample(full, w, h);
   const o = { width: 64, height: 64, plotLeft: 4, plotWidth: 58 };

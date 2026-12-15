@@ -25,14 +25,15 @@ Versions are `YYMM.#` (year, month, release counter in that month).
   including responsive `srcset`/`<picture>` images.
 - Detects `<img>`, `srcset`, `<picture>` sources, lazy-load attributes (`data-src`, Flickity and
   similar), CSS backgrounds, SVG `<image>`, video posters, `<noscript>` content, shadow DOM,
-  same-origin iframes, `data:` URLs and image URLs without a file extension.
+  same-origin iframes, `blob:` and `data:` URLs, and image URLs without a file extension.
 - Groups size variants of the same image and shows the largest; a toggle reveals the smaller ones.
 
 **List**
 - Thumbnails with resolution, aspect ratio (`16:9`, `3:2`), date and file size. Rows fill in as
   their metadata arrives; list rows read only the image header (HTTP Range), so large pages stay
   light.
-- Sort by file name, size, long edge, aspect ratio, brightness, saturation, hue, date or copyright.
+- Sort by file name, size, long edge, aspect ratio, brightness, saturation, hue, date or copyright,
+  ascending or descending.
 - Filter by format: JPEG, PNG, SVG, WebP, GIF, AVIF, HEIF, JXL, BMP, TIFF, ICO.
 - Fielded search: terms are ANDed; `"quoted phrases"`, `-negation`, `field:value`, comparisons
   (`iso>800`, `f<=2.8`, `shutter<1/250`, `size>2mb`) and ranges (`focal:24..70`,
@@ -43,14 +44,21 @@ Versions are `YYMM.#` (year, month, release counter in that month).
   metadata (JSON).
 
 **Details**
-- File, technical and capture information; EXIF (camera, lens, exposure, GPS…), XMP and IPTC
-  (title, description, creator, rights, keywords), Lightroom develop settings, and complete raw
-  EXIF/XMP/IPTC/fetch-info dumps. Click any value to copy it.
+- Summary card: camera and lens, one-line exposure (`1/250 s · f/2.8 · ISO 400 · -0.7 EV ·
+  33 mm (50 mm eq.)`), capture time with time zone, location and colour profile.
+- Grouped sections with decoded values: Camera, Exposure (program, metering, flash, white
+  balance…), Color & Format (ICC profile name, bit depth, alpha, JPEG progressive/subsampling/
+  estimated quality), Location (coordinates, altitude, direction, place, OpenStreetMap link),
+  Description & Rights (title, creator, copyright, rating, label, keywords), Lightroom develop
+  settings — plus complete raw EXIF/XMP/IPTC/fetch-info dumps. Click any value to copy it.
+- Files without camera data say so in one line instead of showing empty sections.
 - Dates say where they come from: capture date (EXIF/XMP) or the server's modified date.
-- Image analysis: transparency, brightness/saturation/hue, tone and channel statistics, dominant
-  colours.
-- Preview with normal, false colour, focus peaking and alpha modes, and fullscreen.
-- Scopes: histogram, waveform and vectorscope, GPU-accelerated and animated between images.
+- Image analysis: transparency, brightness/saturation/hue, tonal range, contrast, edge density,
+  channel statistics and dominant colours with their coverage.
+- Preview with normal, false colour, focus peaking, alpha and clipping (blown highlights red,
+  crushed shadows blue) modes, and fullscreen.
+- Scopes: histogram with shadow/highlight clipping indicators, waveform and vectorscope,
+  GPU-accelerated and animated between images.
 
 **Export**
 - ZIP of the visible (filtered) images or the selection, with `summary.json` and `summary.csv`.
@@ -60,7 +68,7 @@ Versions are `YYMM.#` (year, month, release counter in that month).
 **General**
 - Keyboard: arrows / `j` `k`, Home/End, Page Up/Down to move; `f` / Shift+F fullscreen preview or
   scope; `p` / Shift+P preview mode; `1` `2` `3` and Tab for scopes; `/` search; `v` variants;
-  `s` sort key; `o` open; `c` copy URL; `d` download; `r` rescan; `?` help.
+  `s` / Shift+S sort key and direction; `o` open; `c` copy URL; `d` download; `r` rescan; `?` help.
 - Remembers sort, search, filters, scope, preview mode and list width.
 - The viewer is isolated from the page (shadow root in a top-layer dialog): page styles can't
   affect it and page modals or fullscreen elements can't cover it.
@@ -68,9 +76,8 @@ Versions are `YYMM.#` (year, month, release counter in that month).
 
 ## Limitations
 
-- Some images can't be read by the extension: cross-origin images the server refuses, images that
-  need the page's login cookies or `Referer` (hotlink protection), and `blob:` URLs created by the
-  page. Their pixels (preview modes, scopes) are then unavailable and the viewer says why.
+- Some images can't be read by the extension: cross-origin images the server refuses and images
+  that need the page's login cookies or `Referer` (hotlink protection). Their pixels (preview modes, scopes) are then unavailable and the viewer says why.
 - Images inside cross-origin iframes are not scanned.
 - Chrome doesn't allow extensions on `chrome://` pages, the Web Store or the PDF viewer.
 
@@ -104,6 +111,7 @@ repository (`npm i --no-save playwright && npx playwright install chromium`) or 
 | `tests/browser-sw.cjs` | Range/prefix fetch, ZIP export, re-injection after an extension reload |
 | `tests/browser-scopes.cjs` | scope transitions (sampled frames, no blank frames); `GPU_SOFTWARE=1` uses SwiftShader |
 | `tests/gpu-waveform.cjs`, `tests/gpu-vectorscope.cjs` | GPU trace parity and context loss |
+| `tests/browser-color.cjs` | colour-sort stats from the service worker, SVG fallback, `blob:` images |
 | `tests/browser-performance.cjs` | open and navigation latency, layout stability |
 
 Run browser tests one at a time. The scope tests need at least 8 rendered frames in 900 ms and

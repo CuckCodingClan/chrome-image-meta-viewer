@@ -107,7 +107,7 @@ test('unloaded Flickity full-size image wins over loaded thumbnail in either DOM
  }
 });
 
-test('rescan skips the overlay root and its preview/fullscreen images (R3)', () => {
+test('rescan skips the overlay root and its preview/fullscreen images', () => {
   const pageImg = element('img', {}, { src: 'https://example.test/photo.jpg', naturalWidth: 4000, naturalHeight: 3000 });
   const preview = element('img', {}, { src: 'data:image/jpeg;base64,' + 'A'.repeat(64) });
   const fullscreen = element('img', {}, { src: 'data:image/png;base64,' + 'B'.repeat(64) });
@@ -118,7 +118,7 @@ test('rescan skips the overlay root and its preview/fullscreen images (R3)', () 
   assert.deepEqual(urls(scanner().collectImages(doc)), ['https://example.test/photo.jpg', 'https://example.test/after.jpg']);
 });
 
-test('srcset images keep the largest candidate as identity and record the smallest as thumbnail (P10)', () => {
+test('srcset images keep the largest candidate as identity and record the smallest as thumbnail', () => {
   const imgEl = element('img', { srcset: 'p.jpg?width=400 400w, p.jpg?width=1600 1600w, p.jpg?width=800 800w' },
     { currentSrc: 'https://example.test/page/p.jpg?width=800', src: 'https://example.test/page/p.jpg?width=800' });
   const [result] = scanner().collectImages(documentFor([imgEl]));

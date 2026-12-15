@@ -1,5 +1,5 @@
-// ZIP export: entry names (R21), body sniffing (R16), single export (R8), progress and
-// bounded concurrency/deadline (R15).
+// ZIP export: entry names, body sniffing, single export, progress and
+// bounded concurrency/deadline.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
@@ -37,7 +37,7 @@ async function exportWorker(routes, { tabs, downloads = [] } = {}) {
 }
 const summaryOf = (entries) => JSON.parse(entries.find((e) => e.name === 'metadata/summary.json').data.toString('utf8'));
 
-test('R21 entry names: capped, sanitized, extension from sniffed type, data: URLs get image-<n>', () => {
+test('entry names: capped, sanitized, extension from sniffed type, data: URLs get image-<n>', () => {
   const used = new Set();
   const dataName = makeEntryName(`data:image/png;base64,${'A'.repeat(200000)}`, 4, 'png', used);
   assert.equal(dataName, 'image-5.png');
@@ -56,7 +56,7 @@ test('R21 entry names: capped, sanitized, extension from sniffed type, data: URL
   assert.equal(provisionalEntryName('https://cdn.test/raw.webp', 0), '001_raw.webp');
 });
 
-test('R21 exported archive: names from sniffed bytes, unique, valid central directory and unzip -t', async () => {
+test('exported archive: names from sniffed bytes, unique, valid central directory and unzip -t', async () => {
   const big = `data:image/png;base64,${PNG.toString('base64')}${'A'.repeat(100000)}`;
   const w = await exportWorker({
     'https://cdn.test/no-extension': { body: PNG, headers: { 'content-type': 'application/octet-stream' } },
@@ -84,7 +84,7 @@ test('R21 exported archive: names from sniffed bytes, unique, valid central dire
   }
 });
 
-test('R16 non-image bodies (200 text/html, JSON) are skipped with a reason; blob: is reported as unsupported', async () => {
+test('non-image bodies (200 text/html, JSON) are skipped with a reason; blob: is reported as unsupported', async () => {
   const w = await exportWorker({
     'https://cdn.test/ok.jpg': { body: JPEG, headers: { 'content-type': 'image/jpeg' } },
     'https://cdn.test/login.jpg': { body: HTML, headers: { 'content-type': 'text/html; charset=utf-8' } },
@@ -110,7 +110,7 @@ test('R16 non-image bodies (200 text/html, JSON) are skipped with a reason; blob
   assert.equal(sniffExportBody(new Uint8Array([1, 2, 3]), 'image/x-unknown').ext, 'xunkn');
 });
 
-test('R8 a second concurrent ZIP export is rejected with "Export already running"; a later one works', async () => {
+test('a second concurrent ZIP export is rejected with "Export already running"; a later one works', async () => {
   let release;
   const gate = new Promise((r) => { release = r; });
   const w = await exportWorker(async () => { await gate; return { body: PNG, headers: { 'content-type': 'image/png' } }; });
@@ -129,7 +129,7 @@ test('R8 a second concurrent ZIP export is rejected with "Export already running
   assert.match((await w2.exportZip([{ src: 'https://cdn.test/x.png' }])).error, /No images/);
 });
 
-test('R15 export fetches 4 at a time, reports progress to the tab and keeps original order', async () => {
+test('export fetches 4 at a time, reports progress to the tab and keeps original order', async () => {
   let active = 0, peak = 0;
   const w = await exportWorker(async (url) => {
     active++; peak = Math.max(peak, active);
@@ -152,7 +152,7 @@ test('R15 export fetches 4 at a time, reports progress to the tab and keeps orig
   assert.equal((await w2.exportZip([{ src: 'https://cdn.test/a.png' }])).started, 1);
 });
 
-test('R15 per-item timeout and the export deadline pack what finished and count the rest as failed', async () => {
+test('per-item timeout and the export deadline pack what finished and count the rest as failed', async () => {
   const hang = (_url, options) => new Promise((_, reject) => {
     options.signal.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')));
   });

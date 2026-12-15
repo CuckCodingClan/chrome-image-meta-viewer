@@ -1,4 +1,4 @@
-// R10: overlay lives in an open shadow root inside a top-layer <dialog>; CSS is
+// overlay lives in an open shadow root inside a top-layer <dialog>; CSS is
 // fetched once and adopted; keys from inside the shadow root use composedPath().
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
@@ -9,7 +9,7 @@ const { loadContent, tick } = require('./content-harness.cjs');
 
 const img = (i) => ({ src: `https://example.test/img-${i}.jpg`, sourceKind: 'img' });
 
-test('overlay mounts in an open shadow root on #imv-overlay-host, inside a modal dialog (R10)', async () => {
+test('overlay mounts in an open shadow root on #imv-overlay-host, inside a modal dialog', async () => {
   const { run, document } = loadContent({ images: [img(1)] });
   run('openOverlay()');
   await tick(5);
@@ -26,7 +26,7 @@ test('overlay mounts in an open shadow root on #imv-overlay-host, inside a modal
   assert.equal(run('overlayHost'), null);
 });
 
-test('overlay CSS is fetched once and reused for later opens; failed loads retry (R10)', async () => {
+test('overlay CSS is fetched once and reused for later opens; failed loads retry', async () => {
   const fetched = [];
   let fail = true;
   const { run } = loadContent({ images: [img(1)], fetch: async (url) => {
@@ -52,7 +52,7 @@ test('overlay CSS is fetched once and reused for later opens; failed loads retry
   assert.equal(fetched.length, before + 2, 'cached sheets are reused');
 });
 
-test('keys typed in the shadow-root search box type; page inputs still get nothing (R10/R11)', async () => {
+test('keys typed in the shadow-root search box type; page inputs still get nothing', async () => {
   const { run, document } = loadContent({ images: [img(1), img(2)] });
   run('openOverlay()');
   await tick(5);
@@ -74,7 +74,7 @@ test('keys typed in the shadow-root search box type; page inputs still get nothi
   assert.ok(run('Boolean(overlayRoot) && !overlayClosing'));
 });
 
-test('a dialog closed by the browser closes the overlay instead of leaving it dead (R10)', async () => {
+test('a dialog closed by the browser closes the overlay instead of leaving it dead', async () => {
   const { run } = loadContent({ images: [img(1)] });
   run('openOverlay()');
   await tick(5);

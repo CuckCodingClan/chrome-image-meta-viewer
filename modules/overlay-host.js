@@ -1,4 +1,4 @@
-// Isolated host for the overlay (R10): an open shadow root on a plain <div>
+// Isolated host for the overlay: an open shadow root on a plain <div>
 // child of <html>, so page CSS cannot reach the overlay, and a modal <dialog>
 // inside it, so the overlay sits in the browser top layer above page modals,
 // fullscreen elements and any html filter/transform.

@@ -1,5 +1,5 @@
 // Colour statistics used by the list's brightness/saturation/hue sort. One formula
-// for both callers: the service worker (decodes a small bitmap, P5) and the content
+// for both callers: the service worker (decodes a small bitmap) and the content
 // script fallback (SVG, blob:, data:, or a worker decode failure). Classic script:
 // content scripts read globalThis.ImageMetaColorStats; the module service worker
 // loads it with a side-effect import.

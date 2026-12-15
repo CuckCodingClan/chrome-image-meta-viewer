@@ -1,4 +1,4 @@
-// P1: list metadata from a Range/prefix fetch must equal list metadata from the full body.
+// list metadata from a Range/prefix fetch must equal list metadata from the full body.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile, readdir } from 'node:fs/promises';
@@ -122,7 +122,7 @@ async function cases() {
   return out;
 }
 
-test('P1 prefix rules: list metadata from the minimal prefix equals the full parse', async () => {
+test('prefix rules: list metadata from the minimal prefix equals the full parse', async () => {
   for (const c of await cases()) {
     const expected = fullMeta(c.bytes, c.type);
     assert.ok(expected.width > 0, `${c.name} has dimensions`);
@@ -143,7 +143,7 @@ test('P1 prefix rules: list metadata from the minimal prefix equals the full par
   }
 });
 
-test('P1 SW listOnly: Range 206 and 200-stream-cancel give the full-parse list metadata with far fewer bytes', async () => {
+test('SW listOnly: Range 206 and 200-stream-cancel give the full-parse list metadata with far fewer bytes', async () => {
   for (const c of await cases()) {
     const expected = fullMeta(c.bytes, c.type);
     for (const mode of [{ range: true }, { range: false }, { range: false, lengthHeader: false }]) {
@@ -166,7 +166,7 @@ test('P1 SW listOnly: Range 206 and 200-stream-cancel give the full-parse list m
   }
 });
 
-test('P1 prefix results are cached under a separate key; details still fetch the full body', async () => {
+test('prefix results are cached under a separate key; details still fetch the full body', async () => {
   const bytes = await readFile(FIXTURE_DIR + 'photo-a.jpg');
   const server = makeServer(bytes);
   const { listener, ctx } = await loadServiceWorker({ fetch: server.fetch });
@@ -188,7 +188,7 @@ test('P1 prefix results are cached under a separate key; details still fetch the
   assert.equal(server.stats.requests, 2);
 });
 
-test('P1 a 64 KiB+ JPEG header grows the Range window by declared segment lengths', async () => {
+test('a 64 KiB+ JPEG header grows the Range window by declared segment lengths', async () => {
   const bytes = makeBigHeaderJpeg(await readFile(FIXTURE_DIR + 'photo-b.jpg'));
   const server = makeServer(bytes);
   const { listener } = await loadServiceWorker({ fetch: server.fetch });
@@ -199,7 +199,7 @@ test('P1 a 64 KiB+ JPEG header grows the Range window by declared segment length
   assert.deepEqual(toListMetadata(res), fullMeta(bytes, 'image/jpeg'));
 });
 
-test('P1 TIFF/unknown and WebP with EXIF/XMP fall back to a full body; HTTP errors stay errors', async () => {
+test('TIFF/unknown and WebP with EXIF/XMP fall back to a full body; HTTP errors stay errors', async () => {
   const tiff = Buffer.alloc(200000); tiff.write('II'); tiff.writeUInt16LE(42, 2); tiff.writeUInt32LE(8, 4);
   tiff.writeUInt16LE(1, 8); tiff.writeUInt16LE(0x100, 10); tiff.writeUInt16LE(4, 12); tiff.writeUInt32LE(1, 14); tiff.writeUInt32LE(640, 18);
   const server = makeServer(tiff, { contentType: 'image/tiff' });
@@ -213,7 +213,7 @@ test('P1 TIFF/unknown and WebP with EXIF/XMP fall back to a full body; HTTP erro
   assert.equal(err.fetchInfo.ok, false); assert.equal(err.fetchInfo.status, 404);
 });
 
-test('P1 a 200 response advertising more than 64 MiB still yields list metadata from its header', async () => {
+test('a 200 response advertising more than 64 MiB still yields list metadata from its header', async () => {
   const head = await readFile(FIXTURE_DIR + 'photo-b.jpg');
   let served = 0;
   const fetch = async () => new Response(new ReadableStream({

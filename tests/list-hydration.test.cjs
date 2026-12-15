@@ -5,7 +5,7 @@ const { loadContent, tick } = require('./content-harness.cjs');
 const img = (i, ext = '.jpg') => ({ src: `https://example.test/img-${i}${ext}`, alt: '', width: 0, height: 0, sourceKind: 'img' });
 const okMeta = (msg) => ({ fetchInfo: { ok: true, contentType: 'image/jpeg' }, imageInfo: { format: 'jpeg', width: 100, height: 50 }, exif: {}, url: msg.url });
 
-test('list hydration: search, sort and filter never re-request known rows; failures are not refetched (R7/P3)', async () => {
+test('list hydration: search, sort and filter never re-request known rows; failures are not refetched', async () => {
   const listCalls = [];
   const images = Array.from({ length: 30 }, (_, i) => img(i));
   const { run } = loadContent({ images, sendMessage: async (msg) => {
@@ -27,7 +27,7 @@ test('list hydration: search, sort and filter never re-request known rows; failu
   assert.equal(listCalls.length, firstPass, 'no refetch for search/sort/filter, including the 11 failing images');
 });
 
-test('search input is debounced to one render per pause (P3)', async () => {
+test('search input is debounced to one render per pause', async () => {
   const { run } = loadContent({ images: [img(1)], sendMessage: async (msg) => okMeta(msg) });
   run('openOverlay()');
   await tick(20);
@@ -42,7 +42,7 @@ test('search input is debounced to one render per pause (P3)', async () => {
   assert.equal(run('listSearchQuery'), 'canon');
 });
 
-test('list meta cache is sized to the scan and bounded (P3)', () => {
+test('list meta cache is sized to the scan and bounded', () => {
   const { run } = loadContent();
   run('sizeListMetaCache(1800)');
   assert.ok(run('imageMetaCache.limit') >= 1800);
@@ -52,7 +52,7 @@ test('list meta cache is sized to the scan and bounded (P3)', () => {
   assert.equal(run('imageMetaCache.limit'), 512);
 });
 
-test('rescan clears queued hydration and retries earlier failures (R22/R7)', async () => {
+test('rescan clears queued hydration and retries earlier failures', async () => {
   let calls = 0;
   const pending = [];
   const images = Array.from({ length: 12 }, (_, i) => img(i));
@@ -70,7 +70,7 @@ test('rescan clears queued hydration and retries earlier failures (R22/R7)', asy
 
 const rowText = (run, src) => run(`listRowsByKey.get(${JSON.stringify(src)})?.textContent || ''`);
 
-test('each row updates as soon as its own metadata arrives, not after the slowest (R6/P2)', async () => {
+test('each row updates as soon as its own metadata arrives, not after the slowest', async () => {
   const images = [img(0), img(1), img(2)];
   const resolvers = {};
   const { run } = loadContent({ images, sendMessage: (msg) => new Promise((r) => { if (msg.listOnly) resolvers[msg.url] = () => r(okMeta(msg)); }) });
@@ -83,7 +83,7 @@ test('each row updates as soon as its own metadata arrives, not after the slowes
   assert.match(rowText(run, images[1].src), /loading/, 'pending rows keep loading..., not Unknown');
 });
 
-test('re-sort/re-filter during hydration is coalesced to one refresh per ~250 ms (P2)', async () => {
+test('re-sort/re-filter during hydration is coalesced to one refresh per ~250 ms', async () => {
   const images = Array.from({ length: 4 }, (_, i) => img(i));
   const { run } = loadContent({ images, sendMessage: async (msg) => okMeta(msg) });
   run('var __renders=0; const __orig=renderList; renderList=(...a)=>{__renders++; return __orig(...a)}');
@@ -94,7 +94,7 @@ test('re-sort/re-filter during hydration is coalesced to one refresh per ~250 ms
   assert.equal(run('__renders'), 2, 'one coalesced refresh for 4 resolved rows');
 });
 
-test('rows on screen are requested before filtered-out images (P2)', async () => {
+test('rows on screen are requested before filtered-out images', async () => {
   const order = [];
   const images = [img('a', ''), img('b'), img('c'), img('d'), img('e'), img('f')];
   // Only the filtered/visible rows (search "e") should go first.
@@ -105,7 +105,7 @@ test('rows on screen are requested before filtered-out images (P2)', async () =>
   assert.equal(order[0], images[4].src);
 });
 
-test('task queue promotes a queued row behind priority work (P2)', async () => {
+test('task queue promotes a queued row behind priority work', async () => {
   const { context } = loadContent();
   const q = context.ImageMetaShared.createTaskQueue(1);
   const started = [];
@@ -121,7 +121,7 @@ test('task queue promotes a queued row behind priority work (P2)', async () => {
   assert.deepEqual(started, ['busy', 'detail', 'c', 'a', 'b']);
 });
 
-test('rows show the scan thumbnail but keep the canonical src as identity; keys are derived once per scan (P10)', async () => {
+test('rows show the scan thumbnail but keep the canonical src as identity; keys are derived once per scan', async () => {
   const entry = { src: 'https://example.test/p.jpg?width=1600', thumbSrc: 'https://example.test/p.jpg?width=400', sourceKind: 'img' };
   const { run, context } = loadContent({ images: [entry], sendMessage: () => new Promise(() => {}) });
   run('var __parses=0; const __gf=getFileName; getFileName=(u)=>{__parses++; return __gf(u)}');
@@ -138,7 +138,7 @@ test('rows show the scan thumbnail but keep the canonical src as identity; keys 
   assert.equal(run('compareFileNames("a.jpg","B.jpg") < 0 && compareFileNames("b.jpg","B.JPG") === 0'), true);
 });
 
-test('context menu finds responsive images by srcset/currentSrc/picture and lists unscanned images (R4)', async () => {
+test('context menu finds responsive images by srcset/currentSrc/picture and lists unscanned images', async () => {
   const requested = [];
   const { run, document } = loadContent({ sendMessage: (msg) => { if (msg.includeDataUrl) requested.push(msg.url); return new Promise(() => {}); } });
   // Next.js width variants: scan kept w=1920, user right-clicked the rendered w=640.
@@ -163,7 +163,7 @@ test('context menu finds responsive images by srcset/currentSrc/picture and list
   assert.ok(requested.includes('https://frame.test/inside-iframe.jpg'));
 });
 
-test('cross-origin frames get a clear message (R4)', async () => {
+test('cross-origin frames get a clear message', async () => {
   const { run, document } = loadContent({ images: [], sendMessage: () => new Promise(() => {}) });
   const frame = document.createElement('iframe');
   frame.contentDocument = null; // cross-origin: contentDocument is null
@@ -173,7 +173,7 @@ test('cross-origin frames get a clear message (R4)', async () => {
   assert.match(run('statusEl.textContent'), /cross-origin frame/);
 });
 
-test('held keys do not repeat actions and ZIP export runs once at a time (R8)', async () => {
+test('held keys do not repeat actions and ZIP export runs once at a time', async () => {
   let zips = 0, release;
   const opened = [];
   const { run, document } = loadContent({ images: [img(1), img(2)], windowOpen: (u) => opened.push(u),

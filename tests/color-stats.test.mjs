@@ -1,4 +1,4 @@
-// P5: colour stats move to the service worker. Parity with the old content-side
+// colour stats move to the service worker. Parity with the old content-side
 // formula, worker message behaviour, and the content-side fallback.
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -10,7 +10,7 @@ import { loadServiceWorker } from './sw-harness.mjs';
 const require = createRequire(import.meta.url);
 const ROOT = new URL('../', import.meta.url).pathname;
 
-// The pre-P5 formula, taken verbatim from content.js at the round-4 base.
+// The previous formula, taken verbatim from content.js before the change.
 function legacyStats() {
   const src = execFileSync('git', ['show', '657defc:content.js'], { cwd: ROOT, encoding: 'utf8' });
   const hsv = src.slice(src.indexOf('function rgbToHsv'), src.indexOf('// Bound image decoding'));
@@ -33,7 +33,7 @@ function randomPixels(n, seed, alphaMode) {
   return data;
 }
 
-test('P5 shared colour stats equal the old content-side formula on the same pixels', () => {
+test('shared colour stats equal the old content-side formula on the same pixels', () => {
   require('../modules/color-stats.js');
   const lib = globalThis.ImageMetaColorStats;
   const legacy = legacyStats();
@@ -84,7 +84,7 @@ async function ask(listener, msg) {
   return new Promise((resolve) => listener(msg, { tab: { id: 1 }, documentId: 'd' }, resolve));
 }
 
-test('P5 GET_IMAGE_COLOR_STATS decodes a small bitmap in the worker and returns only numbers', async () => {
+test('GET_IMAGE_COLOR_STATS decodes a small bitmap in the worker and returns only numbers', async () => {
   const log = [];
   const fetches = [];
   const { listener, ctx } = await loadServiceWorker({
@@ -107,7 +107,7 @@ test('P5 GET_IMAGE_COLOR_STATS decodes a small bitmap in the worker and returns 
   assert.equal(fetches.length, 1);
 });
 
-test('P5 colour stats reuse bytes of a cached detail request instead of refetching', async () => {
+test('colour stats reuse bytes of a cached detail request instead of refetching', async () => {
   let fetches = 0;
   const { listener } = await loadServiceWorker({
     fetch: async () => { fetches++; return new Response(PNG_3000x2000, { headers: { 'content-type': 'image/png' } }); },
@@ -119,7 +119,7 @@ test('P5 colour stats reuse bytes of a cached detail request instead of refetchi
   assert.equal(fetches, 1);
 });
 
-test('P5 worker refuses SVG, blob: and failed fetches so the page falls back', async () => {
+test('worker refuses SVG, blob: and failed fetches so the page falls back', async () => {
   const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="4" height="4"/>';
   const { listener } = await loadServiceWorker({
     fetch: async (url) => url.endsWith('404')

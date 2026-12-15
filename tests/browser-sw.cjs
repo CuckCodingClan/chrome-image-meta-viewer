@@ -1,8 +1,8 @@
 // Real-Chromium checks of the service-worker paths that otherwise only have Node unit tests:
 // (a) list prefix fetch with and without server Range support (does the cancel really stop
-//     the download?), (b) ZIP export through the Download All button (entries, skipped
-//     non-images, progress messages, second export refused), (c) re-injection into a tab
-//     opened before an extension reload. Local fixture server only; run headless.
+// the download?), (b) ZIP export through the Download All button (entries, skipped
+// non-images, progress messages, second export refused), (c) re-injection into a tab
+// opened before an extension reload. Local fixture server only; run headless.
 const {createRequire}=require('node:module');
 const requirePw=createRequire(process.env.PLAYWRIGHT_PACKAGE || require('node:path').join(process.cwd(),'package.json'));
 const {chromium}=requirePw('playwright');

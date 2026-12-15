@@ -3,9 +3,9 @@
 // or how many bytes are still needed. The details view always uses a full fetch.
 //
 // assessPrefix(bytes) returns one of:
-//   { state: "done" }               the prefix is enough
-//   { state: "more", need: n }      at least n bytes are needed before deciding again
-//   { state: "full" }               this format/file needs the whole body
+// { state: "done" } the prefix is enough
+// { state: "more", need: n } at least n bytes are needed before deciding again
+// { state: "full" } this format/file needs the whole body
 // At end of file the caller treats any answer as "done".
 
 const u16be = (b, o) => (b[o] << 8) | b[o + 1];

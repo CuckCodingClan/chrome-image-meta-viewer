@@ -1,5 +1,5 @@
 'use strict';
-// Round 4 (scopes-clip): histogram inner inset, clipping statistics and
+// histogram inner inset, clipping statistics and
 // indicators, clipping preview mode.
 const test = require('node:test');
 const assert = require('node:assert/strict');

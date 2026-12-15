@@ -1,5 +1,5 @@
 // XMP extraction uses indexOf scans instead of lazy [\s\S]*? regexes: those rescan to the end of the
-// text for every unmatched opener, which is quadratic on crafted or corrupted XMP (R13). Every helper
+// text for every unmatched opener, which is quadratic on crafted or corrupted XMP. Every helper
 // keeps the old regex semantics (case-insensitive tag names, first opener wins).
 
 // ASCII-only lowercase keeps indices aligned with the original text (String#toLowerCase can change length).

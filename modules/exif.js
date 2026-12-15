@@ -115,7 +115,7 @@ const TAGS_GPS = {
   0x001f: "GPSHPositioningError"
 };
 
-// Expansion limits (R12). Many IFD entries may point at the same bytes, so without a total budget a
+// Expansion limits. Many IFD entries may point at the same bytes, so without a total budget a
 // 60 KB JPEG expands to hundreds of millions of values. Costs are upper-bound JSON characters.
 const MAX_VALUES_PER_ENTRY = 65536; // larger counts are reported as null (unchanged behaviour)
 const MAX_ENTRIES = 1024; // total IFD entries read per parse (real files use < 200)
@@ -124,7 +124,7 @@ const MIN_BUDGET_CHARS = 256 * 1024;
 const MAX_BUDGET_CHARS = 4 * 1024 * 1024;
 const SUMMARY_ITEMS = 8;
 // Long BYTE/UNDEFINED blobs (MakerNote, PrintIM, ...) are returned as { bytes, hex } instead of a
-// number array: lossless, about 2 chars per byte instead of ~4 plus a pretty-print line each (P11).
+// number array: lossless, about 2 chars per byte instead of ~4 plus a pretty-print line each.
 const HEX_MIN_BYTES = 65;
 // BYTE/UNDEFINED tags that hold text-like data; they keep the number-array form at any length.
 const TEXT_LIKE_BINARY_TAGS = new Set([

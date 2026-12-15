@@ -38,7 +38,7 @@ chrome.runtime.onStartup.addListener(() => {
   ensureImageContextMenu();
 });
 
-// R9: after an extension update/reload, tabs opened before it have no live content
+// after an extension update/reload, tabs opened before it have no live content
 // script, so sendMessage fails with "Receiving end does not exist". Inject the manifest's
 // content scripts and CSS into that tab once, then retry. Pages where injection is not
 // allowed (chrome://, the Web Store, PDF viewer) still fail; that error is logged only.
@@ -117,7 +117,7 @@ function zipEntrySize(name, dataSize) {
   return 76 + 2 * new TextEncoder().encode(name).length + dataSize;
 }
 
-// R16: the worker fetches with the extension's origin. Page-created blob: URLs belong to
+// the worker fetches with the extension's origin. Page-created blob: URLs belong to
 // the page's origin/partition and cannot be read here, so report them clearly instead of
 // a generic network error (reading them needs a page-side fetch in the content script).
 // The Referer header is forbidden for fetch(); the worker can only set `referrer` to its
@@ -328,7 +328,7 @@ async function parseExifFromArrayBuffer(arrayBuffer) {
   }
 }
 
-// A parser throw degrades to partial metadata instead of failing the whole response (R14).
+// A parser throw degrades to partial metadata instead of failing the whole response.
 function parseImageInfoSafe(arrayBuffer, contentType) {
   try {
     return parseImageInfo(arrayBuffer, contentType);
@@ -678,7 +678,7 @@ async function getMetadata(url, includeDataUrl, sender) {
   return response;
 }
 
-// Colour stats for the list's brightness/saturation/hue sort (P5). The worker decodes a
+// Colour stats for the list's brightness/saturation/hue sort. The worker decodes a
 // small bitmap and answers with three numbers, instead of sending the whole image as a
 // base64 data URL to the page for a full-resolution decode there. Uses cached bytes of
 // a detail request when present but never adds to the metadata cache (a colour sort over
@@ -729,7 +729,7 @@ async function getColorStats(url, sender) {
   return { ...stats, sampleWidth: sample.width, sampleHeight: sample.height, sourceBytes: buf.byteLength };
 }
 
-// blob: images (R16/R22): the worker cannot fetch them, so the content script reads the
+// blob: images: the worker cannot fetch them, so the content script reads the
 // bytes page-side and sends them here as base64. Answers in the GET_IMAGE_METADATA shape.
 const MAX_PAGE_BYTES = 32 * 1024 * 1024;
 function base64ToArrayBuffer(text) {
@@ -758,7 +758,7 @@ function pageBytesResponse(image, remaining) {
   return { res, buf };
 }
 
-// ZIP export (R8, R15). One export at a time. Images are fetched four at a time with a
+// ZIP export. One export at a time. Images are fetched four at a time with a
 // 30 s limit per image and an overall deadline: what finished by then is packed and the
 // rest is reported as failed, so the export finishes well inside the MV3 limit of five
 // minutes per event. Progress goes to the requesting tab as
@@ -766,7 +766,7 @@ function pageBytesResponse(image, remaining) {
 // resets the 30 s idle timer (any event or extension API call does, Chrome 110+), and no
 // single fetch may wait longer than 30 s for its response.
 const EXPORT_LIMITS = { concurrency: 4, itemTimeoutMs: 30000, deadlineMs: 4 * 60 * 1000, keepAliveMs: 20000 };
-const ENTRY_NAME_RESERVE = 100; // UTF-8 bytes; entry names are capped to this (R21)
+const ENTRY_NAME_RESERVE = 100; // UTF-8 bytes; entry names are capped to this
 let exportRunning = false;
 
 function sendExportProgress(tabId, done, total) {
@@ -825,7 +825,7 @@ async function runZipExport(images, tabId) {
         lastModified: res.headers.get("last-modified") || ""
       };
       if (!res.ok) { item.error = `Fetch failed with status ${res.status}.`; return; }
-      // R16: never pack an HTML login wall or soft-404 as an image.
+      // never pack an HTML login wall or soft-404 as an image.
       const sniff = sniffExportBody(new Uint8Array(buf), item.fetchInfo.contentType);
       if (!sniff.ok) { item.error = sniff.reason; return; }
       item.sniff = sniff;
@@ -975,7 +975,7 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     }
 
     if (msg?.type === "DOWNLOAD_IMAGES_ZIP") {
-      // R8: one export at a time; a second request is rejected, not queued.
+      // one export at a time; a second request is rejected, not queued.
       if (exportRunning) {
         sendResponse({ started: 0, failed: 0, total: Array.isArray(msg.images) ? msg.images.length : 0,
           error: "Export already running", code: "EXPORT_BUSY" });

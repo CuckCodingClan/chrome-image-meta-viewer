@@ -1,6 +1,6 @@
 const TYPE_SIZES = { 1: 1, 2: 1, 3: 2, 4: 4, 5: 8, 7: 1, 9: 4, 10: 8 };
 // parseTiffInfo needs only these IFD0 tags; everything else (and the raw values) is extractExif's job,
-// so a standalone TIFF is expanded once, not twice (R12).
+// so a standalone TIFF is expanded once, not twice.
 const USED_TAGS = new Set([0x0100, 0x0101, 0x0102, 0x0103, 0x0106, 0x0112, 0x0115, 0x011a, 0x011b, 0x0128]);
 // The used tags are scalars or per-sample arrays; real files have count <= 16.
 const MAX_VALUES_PER_ENTRY = 1024;

@@ -1,10 +1,10 @@
-// Browser check for the sw-color round: colour sort via the service worker (P5),
+// Browser check : colour sort via the service worker,
 // blob: images, and the analysis card. Measures base vs branch on 50 generated
 // 3000x2000 JPEGs: time from choosing "Avg Brightness" until the list order is
 // stable, and the bytes moved over extension IPC by the content script.
 // Usage: node tests/browser-color.cjs [baselineExtensionDir]
 const { createRequire } = require('node:module');
-const { chromium } = createRequire(process.env.PLAYWRIGHT_PACKAGE || '/home/hermes/tools/pw/package.json')('playwright');
+const { chromium } = createRequire(process.env.PLAYWRIGHT_PACKAGE || require('node:path').join(process.cwd(),'package.json'))('playwright');
 const fs = require('node:fs'), path = require('node:path'), os = require('node:os'), http = require('node:http');
 const assert = require('node:assert/strict');
 

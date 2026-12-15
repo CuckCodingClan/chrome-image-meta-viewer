@@ -1,9 +1,9 @@
-// Content-side colour/analysis tests (sw-color round 4).
+// Content-side colour stats and analysis card tests.
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { loadContent, tick } = require('./content-harness.cjs');
 
-test('P5 list colour stats come from the worker message and never enter the detail cache', async () => {
+test('list colour stats come from the worker message and never enter the detail cache', async () => {
   const sent = [];
   const { run } = loadContent({
     sendMessage: async (msg) => { sent.push(msg); return { brightness: 40, saturation: 20, hue: 100, sampleWidth: 96 }; }
@@ -16,7 +16,7 @@ test('P5 list colour stats come from the worker message and never enter the deta
   assert.equal(sent.length, 1, 'cached per image');
 });
 
-test('P5 worker error falls back to the data-URL path, still outside the detail cache', async () => {
+test('worker error falls back to the data-URL path, still outside the detail cache', async () => {
   const sent = [];
   const { run } = loadContent({
     sendMessage: async (msg) => {
@@ -34,7 +34,7 @@ test('P5 worker error falls back to the data-URL path, still outside the detail 
   assert.equal(run('detailMetadataCache.size'), 0);
 });
 
-test('P5 blob: and data: images are decoded page-side without any worker message', async () => {
+test('blob: and data: images are decoded page-side without any worker message', async () => {
   const sent = [];
   const { run } = loadContent({ sendMessage: async (msg) => { sent.push(msg); return {}; } });
   run(`var decoded = []; computeColorStatsFromSource = async (src) => { decoded.push(src); return { brightness: 5, saturation: 0, hue: -1 }; }`);

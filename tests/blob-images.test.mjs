@@ -1,4 +1,4 @@
-// R16/R22 blob: images: bytes read page-side, parsed by the worker (PARSE_IMAGE_BYTES)
+// blob: images: bytes read page-side, parsed by the worker (PARSE_IMAGE_BYTES)
 // and packed into the ZIP from inline bytes.
 import test from 'node:test';
 import assert from 'node:assert/strict';
