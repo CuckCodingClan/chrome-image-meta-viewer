@@ -1807,9 +1807,14 @@ function shouldKeepListItem(item) {
 
 function resetAllTypeFilters() {
   listTypeFilters.clear();
+  typeFiltersPrunedAsUnavailable.clear();
   for (const key of FILTER_TYPES) listTypeFilters.add(key);
 }
 
+// Types dropped from the active filters only because the page had none of them
+// yet. When metadata later reveals such a type (blob: and extension-less URLs),
+// it comes back on instead of hiding those rows; types the user switched off stay off.
+const typeFiltersPrunedAsUnavailable = new Set();
 function refreshFilterButtons(counts) {
   availableFilterTypes = new Set();
   for (const key of FILTER_TYPES) {
@@ -1819,7 +1824,9 @@ function refreshFilterButtons(counts) {
 
   for (const key of FILTER_TYPES) {
     if (!availableFilterTypes.has(key)) {
-      listTypeFilters.delete(key);
+      if (listTypeFilters.delete(key)) typeFiltersPrunedAsUnavailable.add(key);
+    } else if (typeFiltersPrunedAsUnavailable.delete(key)) {
+      listTypeFilters.add(key);
     }
   }
   if (!Array.from(availableFilterTypes).some((key) => listTypeFilters.has(key))) {
@@ -3168,6 +3175,7 @@ function openOverlay(initialSelectedSrc) {
         listTypeFilters.clear();
         listTypeFilters.add(key);
       }
+      typeFiltersPrunedAsUnavailable.clear(); // the user's choice from here on
       rememberTypeFilters(!ctrlMulti);
       renderList(lastScannedImages, selectedImageSrc);
     });
@@ -3322,6 +3330,7 @@ function applyPrefsToState(prefs) {
   listSearchQuery = prefs.listSearchQuery.trim().toLowerCase();
   savedSearchQueryText = prefs.listSearchQuery;
   listTypeFilters.clear();
+  typeFiltersPrunedAsUnavailable.clear();
   for (const type of prefs.listTypeFilters) listTypeFilters.add(type);
   savedTypeFilters = prefs.listTypeFilters.slice();
   showImageVariants = prefs.showImageVariants;

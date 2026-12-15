@@ -44,3 +44,14 @@ test('P5 blob: and data: images are decoded page-side without any worker message
   assert.equal(sent.length, 0);
   assert.equal(run('decoded.length'), 2);
 });
+
+test('a type first seen after the initial render (blob: PNG) is not left filtered out', () => {
+  const { run } = loadContent();
+  run(`resetAllTypeFilters(); refreshFilterButtons(new Map([['jpeg', 3]]));`);
+  assert.equal(run(`listTypeFilters.has('png')`), false);
+  run(`refreshFilterButtons(new Map([['jpeg', 3], ['png', 1]]));`);
+  assert.equal(run(`listTypeFilters.has('png')`), true);
+  // A type the user switched off stays off when it is present.
+  run(`listTypeFilters.delete('png'); typeFiltersPrunedAsUnavailable.clear(); refreshFilterButtons(new Map([['jpeg', 3], ['png', 1]]));`);
+  assert.equal(run(`listTypeFilters.has('png')`), false);
+});
