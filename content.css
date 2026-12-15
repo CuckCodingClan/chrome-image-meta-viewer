@@ -401,7 +401,8 @@
   -webkit-backdrop-filter: blur(3px);
 }
 .imv-section-stack { display: grid; gap: 10px; }
-.imv-kv-value .imv-map-link { margin-left: 8px; color: var(--imv-color-secondary); text-decoration: underline; text-decoration-color: color-mix(in srgb, currentColor 45%, transparent); text-underline-offset: 2px; white-space: nowrap; }
+.imv-kv-row[data-key="coordinates"] .imv-kv-text { white-space: nowrap; }
+.imv-kv-value .imv-map-link { display: inline-block; margin-left: 8px; color: var(--imv-color-secondary); text-decoration: underline; text-decoration-color: color-mix(in srgb, currentColor 45%, transparent); text-underline-offset: 2px; white-space: nowrap; }
 .imv-kv-value .imv-map-link:hover { color: var(--imv-color-text-strong); }
 .imv-chip-list { display: flex; flex-wrap: wrap; gap: 4px; }
 .imv-chip { padding: 1px 8px; border-radius: 999px; background: var(--imv-color-surface-muted); border: 1px solid var(--imv-color-border-soft); font-size: 11px; }
