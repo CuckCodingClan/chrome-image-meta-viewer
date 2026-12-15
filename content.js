@@ -75,6 +75,49 @@ const detailMetadataCache = new Map();
 const detailMetadataInflight = new Map();
 let detailMetadataCacheBytes = 0;
 const DETAIL_METADATA_CACHE_BYTES = 24 * 1024 * 1024;
+// blob: images (R16/R22). The service worker cannot fetch a page's blob: URLs,
+// but this content script can (same document). The bytes go to the worker as
+// base64 (extension messages are JSON) and come back in the GET_IMAGE_METADATA
+// shape. The preview keeps using the blob: URL itself, so no data URL is made.
+const PAGE_BYTES_LIMIT = 32 * 1024 * 1024;
+function isBlobUrl(urlText) {
+  return /^blob:/i.test(String(urlText || ""));
+}
+
+function bytesToBase64(bytes) {
+  if (typeof bytes.toBase64 === "function") return bytes.toBase64();
+  const parts = [];
+  for (let i = 0; i < bytes.length; i += 49152) {
+    parts.push(btoa(String.fromCharCode.apply(null, bytes.subarray(i, i + 49152))));
+  }
+  return parts.join("");
+}
+
+// -> { base64, contentType, size } or throws with a readable reason.
+async function readPageBlob(urlText, limit = PAGE_BYTES_LIMIT) {
+  let res;
+  try {
+    res = await fetch(urlText);
+  } catch {
+    throw new Error("blob: URL could not be read (revoked or from another document)");
+  }
+  const blob = await res.blob();
+  if (blob.size > limit) throw new Error(`blob: image larger than ${Math.round(limit / 1048576)} MiB`);
+  const bytes = new Uint8Array(await blob.arrayBuffer());
+  return { base64: bytesToBase64(bytes), contentType: blob.type || "", size: bytes.byteLength };
+}
+
+async function requestBlobMetadata(urlText) {
+  try {
+    const page = await readPageBlob(urlText);
+    return await chrome.runtime.sendMessage({ type: "PARSE_IMAGE_BYTES", url: urlText,
+      base64: page.base64, contentType: page.contentType });
+  } catch (error) {
+    return { url: urlText, headers: {}, fetchInfo: { error: String(error?.message || error) },
+      exif: {}, imageInfo: {}, imageDataUrl: "" };
+  }
+}
+
 function requestImageMetadata(message, priority = false) {
   const key = safeAbsoluteUrl(message.url);
   const cached = detailMetadataCache.get(key);
@@ -93,7 +136,7 @@ function requestImageMetadata(message, priority = false) {
   const state = { started: false };
   const request = metadataQueue.run(() => {
     state.started = true;
-    return chrome.runtime.sendMessage(message);
+    return isBlobUrl(message.url) ? requestBlobMetadata(message.url) : chrome.runtime.sendMessage(message);
   }, priority, inflightKey).then((meta) => {
     if (message.includeDataUrl && meta?.fetchInfo?.ok === true && !meta.error &&
         !/(?:^|,)\s*(?:no-store|no-cache)\b/i.test(String(meta.headers?.["cache-control"] || ""))) {
@@ -1824,7 +1867,11 @@ function describeMissingPixelCopy(img, meta) {
   if (meta?.imageDataUrl) return "";
   const info = meta?.fetchInfo || {};
   const src = String(img?.src || "");
-  if (info.error) return src.startsWith("blob:") ? "blob: URL not readable by the extension" : "fetch failed";
+  // Page-side blob reads report their own reason ("blob: URL could not be read ...").
+  if (info.error) {
+    if (!src.startsWith("blob:")) return "fetch failed";
+    return /^blob:/i.test(String(info.error)) ? String(info.error) : "blob: URL not readable by the extension";
+  }
   if (info.ok === false) return info.status ? `HTTP ${info.status}` : "fetch failed";
   const type = String(info.contentType || "").toLowerCase();
   if (type && !type.startsWith("image/")) return `served as ${type.split(";")[0].trim()}`;
@@ -2462,6 +2509,26 @@ function updateSelectedRow(selectedSrc) {
   }
 }
 
+// The worker cannot fetch blob: images, so their bytes travel with the export
+// request (bounded by the 16 MiB archive limit). Unreadable blobs are sent
+// as-is and the worker reports them as failed.
+const EXPORT_PAGE_BYTES_LIMIT = 16 * 1024 * 1024;
+async function attachPageBytesForExport(exportImages) {
+  let budget = EXPORT_PAGE_BYTES_LIMIT;
+  const out = [];
+  for (const image of exportImages) {
+    if (!isBlobUrl(image?.src) || budget <= 0) { out.push(image); continue; }
+    try {
+      const page = await readPageBlob(image.src, budget);
+      budget -= page.size;
+      out.push({ ...image, pageBytesBase64: page.base64, pageContentType: page.contentType });
+    } catch {
+      out.push(image);
+    }
+  }
+  return out;
+}
+
 let zipExportInFlight = false;
 const exportProgress = globalThis.ImageMetaExportProgress?.createController(); // button progress (modules/export-progress.js)
 
@@ -2476,7 +2543,10 @@ async function runZipExport(exportImages, label) {
   setStatusMessage(`Preparing ZIP for ${exportImages.length} ${label} image(s)...`);
   exportProgress?.begin(exportImages.length);
   try {
-    const result = await chrome.runtime.sendMessage({ type: "DOWNLOAD_IMAGES_ZIP", images: exportImages });
+    // Only await when there are blob: images: the plain path sends synchronously.
+    const images = exportImages.some((image) => isBlobUrl(image?.src))
+      ? await attachPageBytesForExport(exportImages) : exportImages;
+    const result = await chrome.runtime.sendMessage({ type: "DOWNLOAD_IMAGES_ZIP", images });
     setStatusMessage(globalThis.ImageMetaExportProgress.formatOutcome(result, exportImages.length));
   } catch (e) {
     setStatusMessage(`ZIP export failed: ${String(e)}`);

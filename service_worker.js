@@ -751,6 +751,12 @@ async function parsePageBytes(msg) {
   const imageInfo = parseImageInfoSafe(buf, contentType);
   return { url: msg.url, headers, fetchInfo, exif, imageInfo, imageDataUrl: "" };
 }
+function pageBytesResponse(image, remaining) {
+  const buf = base64ToArrayBuffer(image.pageBytesBase64);
+  if (buf.byteLength > remaining) throw exportLimitError();
+  const res = { ok: true, status: 200, headers: new Headers({ "content-type": String(image.pageContentType || "") }) };
+  return { res, buf };
+}
 
 // ZIP export (R8, R15). One export at a time. Images are fetched four at a time with a
 // 30 s limit per image and an overall deadline: what finished by then is packed and the
@@ -800,7 +806,10 @@ async function runZipExport(images, tabId) {
     try {
       const remaining = MAX_EXPORT_ZIP_BYTES - committed - streaming;
       if (remaining < 0) throw exportLimitError();
-      const { res, buf } = await fetchBytes(src, remaining, {
+      // blob: images arrive with their bytes read page-side by the content script.
+      const { res, buf } = typeof image.pageBytesBase64 === "string"
+        ? pageBytesResponse(image, remaining)
+        : await fetchBytes(src, remaining, {
         signal: stop.signal,
         timeoutMs: EXPORT_LIMITS.itemTimeoutMs,
         onChunk: (n) => {
