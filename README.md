@@ -149,7 +149,7 @@ handlers as `globalThis.imvClickHandlers` because headless tests can't click eit
 1. Open `chrome://extensions` and enable **Developer mode**.
 2. Choose **Load unpacked** and select this project directory (the directory containing `manifest.json`).
 3. If already installed, click **Reload** on Image Metadata Viewer and reload the web page to replace old content scripts.
-4. Confirm the extension version is **2026.12.14.2**, then click its toolbar button or use the image context menu.
+4. Confirm the extension version is **2612.2**, then click its toolbar button or use the image context menu.
 
 The canonical local branch is `master`. No build or package installation is required.
 
@@ -158,16 +158,17 @@ and the live willhaben scanner test passed. Large exports over the 16 MiB ZIP ca
 are intentionally rejected with an instruction to export fewer images.
 
 
-## CalVer and scope-transition release
+## Versioning and scope-transition release
 
-- Current version: **2026.12.14.2**.
-- Version format: `YYYY.M.D.revision` (local release date, no leading zeros for Chrome's numeric manifest components). Increment revision for another release on the same day; reset revision to 1 on a new date.
+- Current version: **2612.2**.
+- Version format: `YYMM.#` — two-digit year and month, then a release counter for that month (`2612.1`, `2612.2`, … `2701.1`). Counter starts at 1 each month. Bump `manifest.json` and the version lines here in the same commit.
+- Earlier releases used `YYYY.M.D.rev` (`2026.11.2.4`, `2026.12.14.1`, `2026.12.14.2`); `2026.12.14.1` = `2612.1`, `2026.12.14.2` = `2612.2`. Chrome compares versions numerically, so `2612.x` sorts below the old `2026.…` numbers; this only matters for packaged/store updates, not for Load unpacked.
 - Preserve the previous preview and scope pixels while the next image decodes; do not dim the whole details panel while fetching.
 - Scope animation remains a histogram morph or waveform/vectorscope blend; HQ refinement must not interrupt the transition.
 - Scope browser regression: `node tests/browser-scopes.cjs` checks histogram, waveform and vectorscope through both row clicks and mouse-wheel navigation. It samples rendered canvas frames to reject blank frames and abrupt two-frame switches.
 - The browser regression reproduced a blank scope frame on the previous committed version (`e206486`) and passes with the fix.
 
-Current CalVer release verification: **44 unit/regression tests passed**, all six scope/browser navigation cases passed with intermediate frames and no blank frames, and the unpacked-MV3 smoke test passed.
+Scope-transition release verification (2026.11): **44 unit/regression tests passed**, all six scope/browser navigation cases passed with intermediate frames and no blank frames, and the unpacked-MV3 smoke test passed.
 
 Canvas readback follow-up: scope and frame-carry contexts request `willReadFrequently: true` at first creation, avoiding the default-context initialization that previously bypassed this hint. Drawing-only fullscreen mirrors keep their normal context.
 
