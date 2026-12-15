@@ -152,3 +152,36 @@
 .imv-scope-canvas.is-pixels-unavailable {
   opacity: 0.35;
 }
+
+/* Histogram clipping triangles in the plot's top inset. The card has 8px
+   padding and a 28px control row + 6px gap above the canvas. */
+.imv-hist-clip {
+  position: absolute;
+  top: 44px;
+  z-index: 1;
+  width: 9px;
+  height: 9px;
+  background: var(--imv-color-secondary);
+  opacity: 0.28;
+  cursor: help;
+  transition: opacity 160ms ease, background-color 160ms ease;
+}
+
+.imv-hist-clip[hidden] {
+  display: none;
+}
+
+.imv-hist-clip-shadows {
+  left: 10px;
+  clip-path: polygon(0 0, 100% 0, 0 100%);
+}
+
+.imv-hist-clip-highlights {
+  right: 10px;
+  clip-path: polygon(0 0, 100% 0, 100% 100%);
+}
+
+.imv-hist-clip.is-lit {
+  background: var(--imv-clip-color, #fff);
+  opacity: 1;
+}

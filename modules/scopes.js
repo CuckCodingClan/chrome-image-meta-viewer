@@ -21,6 +21,85 @@
   const HISTOGRAM_INSET_X = 6;
   const HISTOGRAM_INSET_TOP = 12;
 
+  // Clipping: a channel value <= CLIP_SHADOW_MAX counts as crushed, >=
+  // CLIP_HIGHLIGHT_MIN as blown. The corner indicator lights above
+  // CLIP_INDICATOR_MIN_PERCENT of the pixels.
+  const CLIP_SHADOW_MAX = 1;
+  const CLIP_HIGHLIGHT_MIN = 254;
+  const CLIP_INDICATOR_MIN_PERCENT = 0.1;
+  const CLIP_CHANNEL_RGB = { r: [255, 72, 72], g: [96, 255, 140], b: [96, 168, 255] };
+
+  // Percent of pixels clipped per channel (r, g, b) and luma (w), from the
+  // raw 256-bin counts the histogram already builds.
+  function computeClippingStats(bins, total) {
+    const count = Number(total) > 0 ? Number(total) : 0;
+    const side = (from, to) => {
+      const out = {};
+      for (const channel of ["r", "g", "b", "w"]) {
+        const source = bins?.[channel] || [];
+        let sum = 0;
+        for (let i = from; i <= to; i += 1) sum += Number(source[i]) || 0;
+        out[channel] = count ? (sum / count) * 100 : 0;
+      }
+      return out;
+    };
+    return { shadows: side(0, CLIP_SHADOW_MAX), highlights: side(CLIP_HIGHLIGHT_MIN, 255) };
+  }
+
+  function formatClipPercent(value) {
+    if (value > 0 && value < 0.05) return "<0.1%";
+    return `${value.toFixed(1)}%`;
+  }
+
+  // Indicator state for one side: lit above the threshold, coloured by the
+  // clipped channels mixed additively (all three, or luma alone, = white).
+  function describeClipSide(kind, side) {
+    const label = kind === "shadows" ? "Shadows" : "Highlights";
+    const title = `${label} clipped: ${formatClipPercent(side.w)} ` +
+      `(R ${formatClipPercent(side.r)}, G ${formatClipPercent(side.g)}, B ${formatClipPercent(side.b)})`;
+    const over = ["r", "g", "b"].filter((channel) => side[channel] > CLIP_INDICATOR_MIN_PERCENT);
+    const lit = over.length > 0 || side.w > CLIP_INDICATOR_MIN_PERCENT;
+    let color = "";
+    if (lit) {
+      if (over.length === 0 || over.length === 3) {
+        color = "rgb(255, 255, 255)";
+      } else {
+        const mixed = [0, 0, 0];
+        for (const channel of over) {
+          CLIP_CHANNEL_RGB[channel].forEach((v, i) => { mixed[i] = Math.min(255, mixed[i] + v); });
+        }
+        color = `rgb(${mixed[0]}, ${mixed[1]}, ${mixed[2]})`;
+      }
+    }
+    return { lit, color, title };
+  }
+
+  // Indicator elements per scope canvas (bound by createScopeCard).
+  const clipIndicatorEls = new WeakMap();
+  function bindClipIndicators(canvasEl, els) {
+    if (canvasEl && els) clipIndicatorEls.set(canvasEl, els);
+  }
+  // stats === null hides the indicators (other scope, no pixels).
+  function applyClipIndicators(canvasEl, stats) {
+    const els = clipIndicatorEls.get(canvasEl);
+    if (!els) return;
+    for (const kind of ["shadows", "highlights"]) {
+      const el = els[kind];
+      if (!el) continue;
+      if (!stats) {
+        el.hidden = true;
+        el.classList?.remove?.("is-lit");
+        continue;
+      }
+      const state = describeClipSide(kind, stats[kind]);
+      el.hidden = false;
+      el.title = state.title;
+      el.setAttribute?.("aria-label", state.title);
+      el.classList?.toggle?.("is-lit", state.lit);
+      el.style?.setProperty?.("--imv-clip-color", state.color || "");
+    }
+  }
+
   // Theme variables live on #imv-overlay-root (not the page's :root), inside the
   // overlay host's shadow root. Read them
   // once per overlay root: getComputedStyle forces a style flush, and the theme
@@ -329,6 +408,8 @@
       binsW[lum] += 1;
     }
 
+    const clipStats = computeClippingStats({ r: binsR, g: binsG, b: binsB, w: binsW }, pixelData.length / 4);
+
     const fullscreenScale = getFullscreenRenderScale(canvasEl, 1.7);
     const width = Math.max(256, Math.round((canvasEl.clientWidth || 256) * fullscreenScale));
     const height = Math.max(90, Math.round((canvasEl.clientHeight || 90) * fullscreenScale));
@@ -503,6 +584,8 @@
           state.rafId = requestAnimationFrame(tick);
         } else {
           histogramAnimFrames.delete(canvasEl);
+          // Indicators follow the settled frame, never the morph in between.
+          applyClipIndicators(canvasEl, clipStats);
         }
       };
       // Draw frame 0 immediately to avoid a blank/background frame during fast switching.
@@ -510,6 +593,7 @@
     } else {
       drawFrame(points);
       lastHistogramNorm = normBins;
+      applyClipIndicators(canvasEl, clipStats);
     }
   }
 
@@ -916,6 +1000,7 @@
     if (previous) cancelAnimationFrame(previous.rafId);
     histogramAnimFrames.delete(canvasEl);
     cancelScopeBlendAnimation(canvasEl);
+    if (scopeType !== "histogram") applyClipIndicators(canvasEl, null);
     if (scopeType === "vectorscope") {
       canvasEl.classList.add("imv-vectorscope-canvas");
       canvasEl.style.width = "auto";
@@ -970,6 +1055,7 @@
   // the layout does not jump). The next real image then blends in from it.
   function clearScopeCanvas(canvasEl) {
     lastHistogramNorm = null;
+    applyClipIndicators(canvasEl, null);
     try {
       const ctx = canvasEl.getContext?.("2d", { willReadFrequently: false });
       if (!ctx) return;
@@ -1334,6 +1420,17 @@
     attachSliderDragOpacity(guideSetting.input);
     attachSliderDragOpacity(traceSetting.input);
 
+    // Histogram clipping triangles (top-left shadows, top-right highlights).
+    const clipEls = {};
+    for (const kind of ["shadows", "highlights"]) {
+      const el = doc.createElement("span");
+      el.className = `imv-hist-clip imv-hist-clip-${kind}`;
+      el.setAttribute("role", "img");
+      el.hidden = true;
+      clipEls[kind] = el;
+    }
+    bindClipIndicators(scopeCanvas, clipEls);
+
     const scopeNote = doc.createElement("div");
     scopeNote.className = "imv-scope-note";
     scopeNote.setAttribute("role", "status");
@@ -1342,6 +1439,8 @@
     scopeCard.appendChild(controls);
     scopeCard.appendChild(settingsPanel);
     scopeCard.appendChild(scopeCanvas);
+    scopeCard.appendChild(clipEls.shadows);
+    scopeCard.appendChild(clipEls.highlights);
     scopeCard.appendChild(scopeNote);
 
     const rerenderScope = attachScopeSwitcher(
@@ -1390,6 +1489,8 @@
     createScopeCard,
     dispose,
     // True while a histogram morph or waveform/vectorscope blend is running on the canvas.
+    computeClippingStats,
+    describeClipSide,
     isAnimating: (canvasEl) => histogramAnimFrames.has(canvasEl) || scopeBlendAnimFrames.has(canvasEl),
     getScopeType: () => selectedScopeType,
     setScopeType
