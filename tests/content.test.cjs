@@ -7,7 +7,9 @@ function setup(extra={}) {
   const context = vm.createContext({URL, console, setTimeout, clearTimeout,
     window:{location:{href:'https://example.test/'}},
     chrome:{runtime:{onMessage:{addListener(){}}}}, ...extra});
+  context.globalThis=context;
   vm.runInContext(fs.readFileSync(path.join(__dirname,'../modules/shared.js'),'utf8'),context);
+  vm.runInContext(fs.readFileSync(path.join(__dirname,'../modules/color-stats.js'),'utf8'),context);
   vm.runInContext(fs.readFileSync(path.join(__dirname,'../content.js'),'utf8'),context);
   return code => vm.runInContext(code,context);
 }

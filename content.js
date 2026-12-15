@@ -861,71 +861,27 @@ function renderImageAnalysisCard(target, analysis) {
   });
   if (overviewList) target.appendChild(overviewList);
 
-  const structureHeading = document.createElement("div");
-  structureHeading.className = "imv-analysis-subtitle";
-  structureHeading.textContent = "Structure";
-  target.appendChild(structureHeading);
+  appendAnalysisGrid(target, "Structure", [
+    { label: "Contrast", value: formatPercent(analysis.contrastPercent),
+      title: "RMS contrast: standard deviation of luma (Rec. 709), as % of full scale." },
+    { label: "Tonal Range", value: formatPercent(analysis.tonalRangePercent),
+      title: "Spread between the 1st and 99th luma percentile, as % of full scale (the darkest and brightest 1% are ignored)." },
+    { label: "Edge Density", value: formatPercent(analysis.edgeDensityPercent),
+      title: `Share of neighbouring pixels on a ${ANALYSIS_SAMPLE_EDGE} px sample whose largest R, G or B step (|dx| + |dy|) is at least ${globalThis.ImageMetaColorStats.EDGE_THRESHOLD} of 255.` }
+  ]);
 
-  const structureGrid = document.createElement("div");
-  structureGrid.className = "imv-analysis-grid";
-  const structureEntries = [
-    { label: "Contrast", value: formatPercent(analysis.contrastPercent) },
-    { label: "Dyn Range", value: formatPercent(analysis.dynamicRangePercent) },
-    { label: "Edge Density", value: formatPercent(analysis.edgeDensityPercent) },
-    { label: "Color Balance", value: analysis.colorBalance || "" }
-  ];
-  for (const entry of structureEntries) {
-    if (!entry.value) continue;
-    const item = document.createElement("div");
-    item.className = "imv-analysis-grid-item";
-
-    const label = document.createElement("div");
-    label.className = "imv-analysis-grid-label";
-    label.textContent = entry.label;
-
-    const value = document.createElement("div");
-    value.className = "imv-analysis-grid-value";
-    value.textContent = entry.value;
-
-    item.appendChild(label);
-    item.appendChild(value);
-    structureGrid.appendChild(item);
-  }
-  if (structureGrid.childElementCount) target.appendChild(structureGrid);
-
-  const channelHeading = document.createElement("div");
-  channelHeading.className = "imv-analysis-subtitle";
-  channelHeading.textContent = "Channels";
-  target.appendChild(channelHeading);
-
-  const channelGrid = document.createElement("div");
-  channelGrid.className = "imv-analysis-grid";
-  const channelEntries = [
-    { label: "Red Avg", value: formatPercent(analysis.redAveragePercent) },
-    { label: "Green Avg", value: formatPercent(analysis.greenAveragePercent) },
-    { label: "Blue Avg", value: formatPercent(analysis.blueAveragePercent) },
-    { label: "Red Peak", value: formatPercent(analysis.redPeakPercent) },
-    { label: "Green Peak", value: formatPercent(analysis.greenPeakPercent) },
-    { label: "Blue Peak", value: formatPercent(analysis.bluePeakPercent) }
-  ];
-  for (const entry of channelEntries) {
-    if (!entry.value) continue;
-    const item = document.createElement("div");
-    item.className = "imv-analysis-grid-item";
-
-    const label = document.createElement("div");
-    label.className = "imv-analysis-grid-label";
-    label.textContent = entry.label;
-
-    const value = document.createElement("div");
-    value.className = "imv-analysis-grid-value";
-    value.textContent = entry.value;
-
-    item.appendChild(label);
-    item.appendChild(value);
-    channelGrid.appendChild(item);
-  }
-  if (channelGrid.childElementCount) target.appendChild(channelGrid);
+  const avgTitle = "Average channel value of the visible pixels (alpha-weighted), as % of 255.";
+  const peakTitle = "Highest channel value of any visible pixel, as % of 255.";
+  appendAnalysisGrid(target, "Channels", [
+    { label: "Color Balance", value: analysis.colorBalance || "", wide: true,
+      title: "From the average R, G and B: Neutral when they differ by less than 3 points; otherwise the channel(s) that lead by more than 2 points." },
+    { label: "Avg Red", value: formatPercent(analysis.redAveragePercent), title: avgTitle },
+    { label: "Avg Green", value: formatPercent(analysis.greenAveragePercent), title: avgTitle },
+    { label: "Avg Blue", value: formatPercent(analysis.blueAveragePercent), title: avgTitle },
+    { label: "Peak Red", value: formatPercent(analysis.redPeakPercent), title: peakTitle },
+    { label: "Peak Green", value: formatPercent(analysis.greenPeakPercent), title: peakTitle },
+    { label: "Peak Blue", value: formatPercent(analysis.bluePeakPercent), title: peakTitle }
+  ]);
 
   if (Array.isArray(analysis.dominantColors) && analysis.dominantColors.length) {
     const paletteHeading = document.createElement("div");
@@ -936,18 +892,31 @@ function renderImageAnalysisCard(target, analysis) {
     const palette = document.createElement("div");
     palette.className = "imv-analysis-palette";
     for (const color of analysis.dominantColors) {
+      const coverage = formatPercent(color.coveragePercent);
+      const idleTitle = `${color.hex}${coverage ? `, ${coverage} of the image` : ""} (average colour of these pixels). Click to copy.`;
       const swatch = document.createElement("button");
       swatch.className = "imv-palette-swatch";
       swatch.type = "button";
       swatch.style.background = color.hex;
       swatch.style.color = getReadableTextColor(color.hex);
-      swatch.title = `Click to copy ${color.hex}`;
-      swatch.setAttribute("aria-label", `Copy color ${color.hex}`);
+      swatch.style.flexDirection = "column";
+      swatch.style.alignItems = "flex-start";
+      swatch.style.justifyContent = "flex-end";
+      swatch.title = idleTitle;
+      swatch.setAttribute("aria-label", `Copy color ${color.hex}${coverage ? `, ${coverage}` : ""}`);
 
       const label = document.createElement("span");
       label.className = "imv-palette-label";
       label.textContent = color.hex;
       swatch.appendChild(label);
+      if (coverage) {
+        const share = document.createElement("span");
+        share.className = "imv-palette-label imv-palette-coverage";
+        share.style.fontWeight = "500";
+        share.style.opacity = "0.85";
+        share.textContent = coverage;
+        swatch.appendChild(share);
+      }
 
       swatch.addEventListener("click", async () => {
         const copied = await copyTextToClipboard(color.hex);
@@ -956,7 +925,7 @@ function renderImageAnalysisCard(target, analysis) {
         setStatusMessage(message);
         window.setTimeout(() => {
           if (!swatch.isConnected) return;
-          swatch.title = `Click to copy ${color.hex}`;
+          swatch.title = idleTitle;
         }, 1200);
       });
 
@@ -964,6 +933,38 @@ function renderImageAnalysisCard(target, analysis) {
     }
     target.appendChild(palette);
   }
+}
+
+// One titled grid of analysis metrics; `title` is the hover explanation and
+// `wide` spans the whole row.
+function appendAnalysisGrid(target, heading, entries) {
+  const grid = document.createElement("div");
+  grid.className = "imv-analysis-grid";
+  for (const entry of entries) {
+    if (!entry.value) continue;
+    const item = document.createElement("div");
+    item.className = "imv-analysis-grid-item";
+    if (entry.title) item.title = entry.title;
+    if (entry.wide) item.style.gridColumn = "1 / -1";
+
+    const label = document.createElement("div");
+    label.className = "imv-analysis-grid-label";
+    label.textContent = entry.label;
+
+    const value = document.createElement("div");
+    value.className = "imv-analysis-grid-value";
+    value.textContent = entry.value;
+
+    item.appendChild(label);
+    item.appendChild(value);
+    grid.appendChild(item);
+  }
+  if (!grid.childElementCount) return;
+  const subtitle = document.createElement("div");
+  subtitle.className = "imv-analysis-subtitle";
+  subtitle.textContent = heading;
+  target.appendChild(subtitle);
+  target.appendChild(grid);
 }
 
 async function copyTextToClipboard(text) {
@@ -1009,17 +1010,11 @@ function getReadableTextColor(hex) {
   return luminance > 0.58 ? "#15171A" : "#F3F7FB";
 }
 
-function toHexByte(value) {
-  const n = Math.max(0, Math.min(255, Math.round(Number(value) || 0)));
-  return n.toString(16).padStart(2, "0").toUpperCase();
-}
-
 function analyzePixelSourceData(data, width = 0, height = 0) {
   if (!data || !data.length) return null;
 
   const sampleWidth = Math.max(0, Number(width) || 0);
   const sampleHeight = Math.max(0, Number(height) || 0);
-  const lumaMap = sampleWidth > 0 && sampleHeight > 0 ? new Float32Array(sampleWidth * sampleHeight) : null;
   let visiblePixels = 0;
   let alphaWeightSum = 0;
   let transparentPixels = 0;
@@ -1043,9 +1038,9 @@ function analyzePixelSourceData(data, width = 0, height = 0) {
   let highlightPixels = 0;
   let blackClipPixels = 0;
   let whiteClipPixels = 0;
-  let edgePixels = 0;
-  let strongEdgePixels = 0;
-  const buckets = new Map();
+  const colorLib = globalThis.ImageMetaColorStats;
+  const buckets = colorLib.createColorBuckets();
+  const lumaHistogram = new Uint32Array(256);
 
   for (let i = 0; i < data.length; i += 4) {
     const a = data[i + 3];
@@ -1065,9 +1060,8 @@ function analyzePixelSourceData(data, width = 0, height = 0) {
     alphaWeightSum += alphaWeight;
     const lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
     const hsv = rgbToHsv(r, g, b);
-    const pixelIndex = i / 4;
 
-    if (lumaMap) lumaMap[pixelIndex] = lum;
+    lumaHistogram[Math.min(255, Math.round(lum))] += 1;
     rSum += r * alphaWeight;
     gSum += g * alphaWeight;
     bSum += b * alphaWeight;
@@ -1092,29 +1086,25 @@ function analyzePixelSourceData(data, width = 0, height = 0) {
       hueWeight += weight;
     }
 
-    const rq = Math.min(255, Math.round(r / 32) * 32);
-    const gq = Math.min(255, Math.round(g / 32) * 32);
-    const bq = Math.min(255, Math.round(b / 32) * 32);
-    const key = `${rq},${gq},${bq}`;
-    buckets.set(key, (buckets.get(key) || 0) + alphaWeight);
+    buckets.add(r, g, b, alphaWeight);
   }
 
   const totalPixels = visiblePixels + transparentPixels;
   if (!totalPixels) return null;
 
-  if (lumaMap && sampleWidth > 1 && sampleHeight > 1) {
-    for (let y = 1; y < sampleHeight; y += 1) {
-      for (let x = 1; x < sampleWidth; x += 1) {
-        const idx = y * sampleWidth + x;
-        const here = lumaMap[idx];
-        const left = lumaMap[idx - 1];
-        const up = lumaMap[idx - sampleWidth];
-        const grad = Math.abs(here - left) + Math.abs(here - up);
-        edgePixels += 1;
-        if (grad >= 44) strongEdgePixels += 1;
-      }
+  const edgeDensityPercent = colorLib.edgeDensityPercent(data, sampleWidth, sampleHeight);
+  // 1st and 99th luma percentiles of the visible pixels (Tonal Range = their spread).
+  const lumaPercentile = (fraction) => {
+    const target = Math.max(1, Math.ceil(visiblePixels * fraction));
+    let seen = 0;
+    for (let v = 0; v < 256; v += 1) {
+      seen += lumaHistogram[v];
+      if (seen >= target) return v;
     }
-  }
+    return 255;
+  };
+  const lumaP1 = visiblePixels ? lumaPercentile(0.01) : 0;
+  const lumaP99 = visiblePixels ? lumaPercentile(0.99) : 0;
 
   let hue = -1;
   if (hueWeight > 0) {
@@ -1122,13 +1112,7 @@ function analyzePixelSourceData(data, width = 0, height = 0) {
     hue = (deg + 360) % 360;
   }
 
-  const dominantColors = Array.from(buckets.entries())
-    .sort((a, b) => b[1] - a[1])
-    .slice(0, 5)
-    .map(([key]) => {
-      const [r, g, b] = key.split(",").map((part) => Number(part) || 0);
-      return { hex: `#${toHexByte(r)}${toHexByte(g)}${toHexByte(b)}` };
-    });
+  const dominantColors = colorLib.summarizeColorBuckets(buckets);
 
   const avgLum = visiblePixels ? lumSum / alphaWeightSum : 0;
   const lumVariance = visiblePixels ? Math.max(0, lumSqSum / alphaWeightSum - avgLum * avgLum) : 0;
@@ -1146,8 +1130,8 @@ function analyzePixelSourceData(data, width = 0, height = 0) {
     saturation: visiblePixels ? (satSum / alphaWeightSum) * 100 : -1,
     hue,
     contrastPercent: Math.sqrt(lumVariance) / 255 * 100,
-    dynamicRangePercent: visiblePixels ? ((lumaMax - lumaMin) / 255) * 100 : -1,
-    edgeDensityPercent: edgePixels ? (strongEdgePixels / edgePixels) * 100 : -1,
+    tonalRangePercent: visiblePixels ? ((lumaP99 - lumaP1) / 255) * 100 : -1,
+    edgeDensityPercent,
     colorBalance: describeColorBalance(redAveragePercent, greenAveragePercent, blueAveragePercent),
     lumaMinPercent: visiblePixels ? (lumaMin / 255) * 100 : -1,
     lumaMaxPercent: visiblePixels ? (lumaMax / 255) * 100 : -1,
@@ -1165,17 +1149,22 @@ function analyzePixelSourceData(data, width = 0, height = 0) {
   };
 }
 
+const ANALYSIS_SAMPLE_EDGE = 256;
 function computeImageAnalysisFromImage(img) {
   try {
     if (!img.naturalWidth || !img.naturalHeight) return null;
-    const scale = Math.min(1, 96 / Math.max(img.naturalWidth, img.naturalHeight));
-    const w = Math.max(1, Math.round(img.naturalWidth * scale));
-    const h = Math.max(1, Math.round(img.naturalHeight * scale));
+    // 256 px with high-quality (area-averaging) smoothing: the default bilinear
+    // downscale point-samples a 3000 px image and skips thin lines, so edges vanish.
+    const size = globalThis.ImageMetaColorStats.sampleSize(img.naturalWidth, img.naturalHeight, ANALYSIS_SAMPLE_EDGE);
+    if (!size) return null;
+    const { width: w, height: h } = size;
     const canvas = document.createElement("canvas");
     canvas.width = w;
     canvas.height = h;
     const ctx = canvas.getContext("2d", { willReadFrequently: true });
     if (!ctx) return null;
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = "high";
     ctx.drawImage(img, 0, 0, w, h);
     return analyzePixelSourceData(ctx.getImageData(0, 0, w, h).data, w, h);
   } catch {

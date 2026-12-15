@@ -69,5 +69,82 @@
     return { brightness: (lumSum / count / 255) * 100, saturation: (satSum / count) * 100, hue };
   }
 
-  root.ImageMetaColorStats = Object.freeze({ SAMPLE_EDGE, EMPTY, rgbToHsv, sampleSize, computeFromPixels });
+  // Dominant colours. Pixels are clustered into 32-step RGB buckets, but each swatch
+  // reports the alpha-weighted AVERAGE of the pixels in its bucket (not the bucket
+  // centre), near-duplicate swatches (RGB distance < mergeDistance) are merged, and
+  // coverage is the swatch's share of visible (alpha-weighted) pixels.
+  function createColorBuckets() {
+    const map = new Map();
+    let total = 0;
+    return {
+      add(r, g, b, weight = 1) {
+        const key = (Math.min(8, Math.round(r / 32)) << 8) | (Math.min(8, Math.round(g / 32)) << 4) | Math.min(8, Math.round(b / 32));
+        let bucket = map.get(key);
+        if (!bucket) { bucket = { r: 0, g: 0, b: 0, w: 0 }; map.set(key, bucket); }
+        bucket.r += r * weight; bucket.g += g * weight; bucket.b += b * weight; bucket.w += weight;
+        total += weight;
+      },
+      get total() { return total; },
+      buckets() { return Array.from(map.values()); }
+    };
+  }
+
+  const hexByte = (v) => Math.max(0, Math.min(255, Math.round(v))).toString(16).padStart(2, "0").toUpperCase();
+
+  function summarizeColorBuckets(acc, { limit = 5, mergeDistance = 12 } = {}) {
+    const total = acc.total;
+    if (!total) return [];
+    const swatches = [];
+    const sorted = acc.buckets().filter((x) => x.w > 0).sort((x, y) => y.w - x.w);
+    for (const bucket of sorted) {
+      const r = bucket.r / bucket.w;
+      const g = bucket.g / bucket.w;
+      const b = bucket.b / bucket.w;
+      const near = swatches.find((s) => Math.hypot(s.r - r, s.g - g, s.b - b) < mergeDistance);
+      if (near) {
+        const w = near.w + bucket.w;
+        near.r = (near.r * near.w + r * bucket.w) / w;
+        near.g = (near.g * near.w + g * bucket.w) / w;
+        near.b = (near.b * near.w + b * bucket.w) / w;
+        near.w = w;
+      } else {
+        swatches.push({ r, g, b, w: bucket.w });
+      }
+    }
+    return swatches
+      .sort((x, y) => y.w - x.w)
+      .slice(0, limit)
+      .map((s) => ({
+        hex: `#${hexByte(s.r)}${hexByte(s.g)}${hexByte(s.b)}`,
+        coveragePercent: (s.w / total) * 100
+      }));
+  }
+
+  // Edge density: share of neighbour pairs whose largest per-channel gradient
+  // (|dx| + |dy| on R, G or B) reaches `threshold`. Per-channel, so edges between
+  // colours of similar luma count too.
+  const EDGE_THRESHOLD = 32;
+  function edgeDensityPercent(data, width, height, threshold = EDGE_THRESHOLD) {
+    if (!data || width < 2 || height < 2 || data.length < width * height * 4) return -1;
+    let edges = 0;
+    let pairs = 0;
+    for (let y = 1; y < height; y += 1) {
+      for (let x = 1; x < width; x += 1) {
+        const i = (y * width + x) * 4;
+        const l = i - 4;
+        const u = i - width * 4;
+        let grad = 0;
+        for (let c = 0; c < 3; c += 1) {
+          const v = Math.abs(data[i + c] - data[l + c]) + Math.abs(data[i + c] - data[u + c]);
+          if (v > grad) grad = v;
+        }
+        pairs += 1;
+        if (grad >= threshold) edges += 1;
+      }
+    }
+    return pairs ? (edges / pairs) * 100 : -1;
+  }
+
+  root.ImageMetaColorStats = Object.freeze({ SAMPLE_EDGE, EMPTY, EDGE_THRESHOLD, rgbToHsv, sampleSize, computeFromPixels,
+    createColorBuckets, summarizeColorBuckets, edgeDensityPercent });
 })(globalThis);
