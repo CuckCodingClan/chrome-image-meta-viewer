@@ -150,8 +150,8 @@ test('R13: real-world 5 MiB Photoshop XMP still parses completely', async () => 
     const { out, ms } = timed(() => parseImageInfo(ab(bytes), `image/${label}`));
     assert.ok(ms < 1000, `${label} took ${ms} ms`);
     assert.equal(out.xmpFields.title, 'Title &amp; more', label);
-    // Existing semantics: the first rdf:li of each dc:subject (unchanged by the linear rewrite).
-    assert.equal(out.xmpFields.keywords, 'late', label);
+    // Every rdf:li of each dc:subject.
+    assert.equal(out.xmpFields.keywords, 'late, keyword', label);
     assert.equal(out.xmpFields.develop.toneCurveName, 'Linear', label);
     assert.equal(out.xmpFields.develop.exposure, '0.35', label);
   }

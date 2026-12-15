@@ -108,13 +108,47 @@ function readAttrOrTag(doc, name) {
   return readAttr(doc, name) || readTag(doc, name);
 }
 
-function allRdfLi(doc, open, out) {
-  for (let from = 0; ;) {
-    const m = findRdfLi(doc, open, from);
-    if (!m) break;
-    const value = captured(doc, m);
-    if (value) out.add(value);
-    from = m[2];
+// indexOf with a cached answer for non-decreasing `from`: a needle that is missing (or far ahead) is
+// searched for once, not once per opener, so repeated unclosed openers stay linear.
+function forwardFinder(lower, needle) {
+  let cached = -2; // -2: not searched yet, -1: no occurrence at or after the last `from`
+  return (from) => {
+    if (cached === -1) return -1;
+    if (cached === -2 || cached < from) cached = lower.indexOf(needle, from);
+    return cached;
+  };
+}
+
+// Every <rdf:li> value inside every <open ...> element (dc:subject Bag/Seq). An element ends at its
+// closing tag or, for broken XMP without one, at the next opener. Linear: all scans move forward.
+function allRdfLiInElements(doc, name, out) {
+  const { lower } = doc;
+  const open = `<${name}`;
+  const nextClose = forwardFinder(lower, `</${name}>`);
+  const nextGt = forwardFinder(lower, ">");
+  const nextLi = forwardFinder(lower, "<rdf:li");
+  const nextLiEnd = forwardFinder(lower, "</rdf:li>");
+  let start = lower.indexOf(open);
+  while (start >= 0) {
+    const gt = nextGt(start + open.length);
+    if (gt < 0) break;
+    const following = lower.indexOf(open, gt + 1);
+    const close = nextClose(gt + 1);
+    let end = lower.length;
+    if (close >= 0) end = close;
+    if (following >= 0 && following < end) end = following;
+    for (let pos = gt + 1; ;) {
+      const li = nextLi(pos);
+      if (li < 0 || li >= end) break;
+      const liGt = nextGt(li + 7);
+      if (liGt < 0 || liGt >= end) break;
+      const liEnd = nextLiEnd(liGt + 1);
+      if (liEnd < 0 || liEnd > end) break;
+      const value = captured(doc, [liGt + 1, liEnd]);
+      if (value) out.add(value);
+      pos = liEnd + 9;
+    }
+    start = following;
   }
 }
 
@@ -165,8 +199,10 @@ export function parseXmpFields(xmpText) {
   const creator = firstOf(captured(xml, findRdfLi(xml, "<dc:creator")), readAttr(xml, "photoshop:Author"));
   const rights = firstOf(captured(xml, findRdfLi(xml, "<dc:rights")), readAttr(xml, "xmpRights:UsageTerms"));
   const keywords = new Set(); // insertion-ordered, linear dedupe
-  allRdfLi(xml, "<dc:subject", keywords);
+  allRdfLiInElements(xml, "dc:subject", keywords);
   allTags(xml, "pdf:keywords", keywords);
+  const hierarchical = new Set();
+  allRdfLiInElements(xml, "lr:hierarchicalsubject", hierarchical);
   const develop = {
     processVersion: readAttrOrTag(xml, "crs:ProcessVersion"),
     profile: readAttrOrTag(xml, "crs:CameraProfile"),
@@ -196,6 +232,7 @@ export function parseXmpFields(xmpText) {
     creator,
     rights,
     keywords: keywords.size ? [...keywords].join(", ") : "",
+    ...(hierarchical.size ? { hierarchicalSubject: [...hierarchical].join(", ") } : {}),
     develop: developEntries.length ? Object.fromEntries(developEntries) : undefined
   };
 }
