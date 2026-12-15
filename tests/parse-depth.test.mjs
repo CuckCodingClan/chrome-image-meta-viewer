@@ -361,3 +361,68 @@ test('ICC: truncated and mutated profiles in JPEG never throw', () => {
     assert.doesNotThrow(() => parseIccProfile(b.subarray(20)));
   }
 });
+
+// ---------- JPEG technical ----------
+import { estimateJpegQuality, ZIGZAG_TO_NATURAL } from '../modules/image-parsers/jpeg.js';
+
+const STD_L = [16, 11, 10, 16, 24, 40, 51, 61, 12, 12, 14, 19, 26, 58, 60, 55, 14, 13, 16, 24, 40, 57, 69, 56, 14, 17, 22, 29, 51, 87, 80, 62,
+  18, 22, 37, 56, 68, 109, 103, 77, 24, 35, 55, 64, 81, 104, 113, 92, 49, 64, 78, 87, 103, 121, 120, 101, 72, 92, 95, 98, 112, 100, 103, 99];
+const STD_C = [17, 18, 24, 47, ...Array(4).fill(99), 18, 21, 26, 66, ...Array(4).fill(99), 24, 26, 56, ...Array(5).fill(99), 47, 66, ...Array(45).fill(99)];
+const ijg = (std, q) => { const s = q < 50 ? Math.floor(5000 / q) : 200 - q * 2; return std.map((v) => Math.min(255, Math.max(1, Math.floor((v * s + 50) / 100)))); };
+// DQT segment with 8-bit tables given in natural order (written in zigzag order).
+function dqt(tables) {
+  const body = [];
+  for (const [id, natural] of tables) { body.push(id); for (let k = 0; k < 64; k++) body.push(natural[ZIGZAG_TO_NATURAL[k]]); }
+  const h = Buffer.from([0xff, 0xdb, 0, 0]); h.writeUInt16BE(body.length + 2, 2); return Buffer.concat([h, Buffer.from(body)]);
+}
+// SOFn with components [id, h, v, qTable].
+function sof(marker, comps) {
+  const body = [8, 0, 16, 0, 16, comps.length, ...comps.flatMap(([id, h, v, q]) => [id, (h << 4) | v, q])];
+  const h = Buffer.from([0xff, marker, 0, 0]); h.writeUInt16BE(body.length + 2, 2); return Buffer.concat([h, Buffer.from(body)]);
+}
+const jpegInfo = (...segs) => parseImageInfo(ab(Buffer.concat([Buffer.from([0xff, 0xd8]), ...segs, Buffer.from([0xff, 0xd9])])), 'image/jpeg');
+
+test('JPEG: progressive flag and chroma subsampling from SOF sampling factors', () => {
+  const tables = dqt([[0, ijg(STD_L, 80)], [1, ijg(STD_C, 80)]]);
+  const ycc = (h, v) => [[1, h, v, 0], [2, 1, 1, 1], [3, 1, 1, 1]];
+  assert.deepEqual(jpegInfo(tables, sof(0xc2, ycc(2, 2))).jpeg, { progressive: true, chromaSubsampling: '4:2:0', quality: 80, qualityApproximate: false });
+  assert.equal(jpegInfo(tables, sof(0xc0, ycc(2, 1))).jpeg.chromaSubsampling, '4:2:2');
+  assert.equal(jpegInfo(tables, sof(0xc0, ycc(1, 1))).jpeg.chromaSubsampling, '4:4:4');
+  assert.equal(jpegInfo(tables, sof(0xc0, ycc(1, 1))).jpeg.progressive, false);
+  assert.equal(jpegInfo(tables, sof(0xc0, ycc(4, 1))).jpeg.chromaSubsampling, '4:1:1');
+  assert.equal(jpegInfo(tables, sof(0xc0, [[1, 1, 1, 0]])).jpeg.chromaSubsampling, 'Grayscale');
+  // Lossless JPEG: no quality estimate.
+  assert.equal(jpegInfo(tables, sof(0xc3, ycc(1, 1))).jpeg.quality, undefined);
+  // No DQT at all.
+  assert.deepEqual(jpegInfo(sof(0xc0, ycc(2, 2))).jpeg, { progressive: false, chromaSubsampling: '4:2:0' });
+});
+
+test('JPEG quality: exact IJG tables for every quality, approximate for custom tables', () => {
+  for (let q = 1; q <= 100; q++) {
+    assert.deepEqual(estimateJpegQuality(ijg(STD_L, q), ijg(STD_C, q)), { quality: q, approximate: false }, `q${q}`);
+  }
+  // Luma from one quality, chroma from another (not a libjpeg output): approximate.
+  const mixed = estimateJpegQuality(ijg(STD_L, 90), ijg(STD_C, 60));
+  assert.equal(mixed.approximate, true);
+  assert.ok(Math.abs(mixed.quality - 90) <= 1);
+  // Camera-style flat table of 2s: high quality, approximate.
+  const flat = estimateJpegQuality(Array(64).fill(2), null);
+  assert.equal(flat.approximate, true);
+  assert.ok(flat.quality >= 95, String(flat.quality));
+  assert.equal(estimateJpegQuality(Array(64).fill(255), null).quality, 1);
+  assert.equal(estimateJpegQuality(null), null);
+});
+
+test('JPEG technical fields on real libjpeg output (Pillow): q75 progressive 4:2:0 and custom web_high tables', () => {
+  const q75 = Buffer.from('/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8UHRofHh0aHBwgJC4nICIsIxwcKDcpLDAxNDQ0Hyc5PTgyPC4zNDL/2wBDAQkJCQwLDBgNDRgyIRwhMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjL/wgARCAAQABADASIAAhEBAxEB/8QAFQABAQAAAAAAAAAAAAAAAAAAAAL/xAAUAQEAAAAAAAAAAAAAAAAAAAAF/9oADAMBAAIQAxAAAAGQYx//xAAUEAEAAAAAAAAAAAAAAAAAAAAg/9oACAEBAAEFAh//xAAUEQEAAAAAAAAAAAAAAAAAAAAA/9oACAEDAQE/AX//xAAUEQEAAAAAAAAAAAAAAAAAAAAA/9oACAECAQE/AX//xAAUEAEAAAAAAAAAAAAAAAAAAAAg/9oACAEBAAY/Ah//xAAUEAEAAAAAAAAAAAAAAAAAAAAg/9oACAEBAAE/IR//2gAMAwEAAgADAAAAEAv/xAAUEQEAAAAAAAAAAAAAAAAAAAAA/9oACAEDAQE/EH//xAAUEQEAAAAAAAAAAAAAAAAAAAAA/9oACAECAQE/EH//xAAUEAEAAAAAAAAAAAAAAAAAAAAg/9oACAEBAAE/EB//2Q==', 'base64');
+  assert.deepEqual(parseImageInfo(ab(q75), 'image/jpeg').jpeg, { progressive: true, chromaSubsampling: '4:2:0', quality: 75, qualityApproximate: false });
+  const web = Buffer.from('/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAYEBAQFBAYFBQYJBgUGCQsIBgYICwwKCgsKCgwQDAwMDAwMEAwODxAPDgwTExQUExMcGxsbHB8fHx8fHx8fHx//2wBDAQcHBw0MDRgQEBgaFREVGh8fHx8fHx8fHx8fHx8fHx8fHx8fHx8fHx8fHx8fHx8fHx8fHx8fHx8fHx8fHx8fHx//wAARCAAQABADAREAAhEBAxEB/8QAHwAAAQUBAQEBAQEAAAAAAAAAAAECAwQFBgcICQoL/8QAtRAAAgEDAwIEAwUFBAQAAAF9AQIDAAQRBRIhMUEGE1FhByJxFDKBkaEII0KxwRVS0fAkM2JyggkKFhcYGRolJicoKSo0NTY3ODk6Q0RFRkdISUpTVFVWV1hZWmNkZWZnaGlqc3R1dnd4eXqDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uHi4+Tl5ufo6erx8vP09fb3+Pn6/8QAHwEAAwEBAQEBAQEBAQAAAAAAAAECAwQFBgcICQoL/8QAtREAAgECBAQDBAcFBAQAAQJ3AAECAxEEBSExBhJBUQdhcRMiMoEIFEKRobHBCSMzUvAVYnLRChYkNOEl8RcYGRomJygpKjU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6goOEhYaHiImKkpOUlZaXmJmaoqOkpaanqKmqsrO0tba3uLm6wsPExcbHyMnK0tPU1dbX2Nna4uPk5ebn6Onq8vP09fb3+Pn6/9oADAMBAAIRAxEAPwCKvjz74KACgAoA/9k=', 'base64');
+  const info = parseImageInfo(ab(web), 'image/jpeg');
+  assert.equal(info.jpeg.chromaSubsampling, '4:4:4');
+  assert.equal(info.jpeg.qualityApproximate, true);
+  assert.ok(info.jpeg.quality >= 80 && info.jpeg.quality <= 92, String(info.jpeg.quality));
+});
+
+test('PNG bit depth per channel comes from IHDR', () => {
+  assert.equal(parseImageInfo(ab(pngOf([])), 'image/png').bitDepthPerChannel, 16);
+});

@@ -40,7 +40,61 @@ function jpegSubsampling(components) {
   if (y.h === 2 && y.v === 1) return "4:2:2";
   if (y.h === 1 && y.v === 2) return "4:4:0";
   if (y.h === 1 && y.v === 1) return "4:4:4";
+  if (y.h === 4 && y.v === 1) return "4:1:1";
+  if (y.h === 4 && y.v === 2) return "4:1:0";
   return "Custom";
+}
+
+// IJG (libjpeg) standard quantization tables (ITU-T T.81 Annex K) in natural order, and the zigzag
+// order DQT stores coefficients in.
+const STD_LUMINANCE = [
+  16, 11, 10, 16, 24, 40, 51, 61, 12, 12, 14, 19, 26, 58, 60, 55,
+  14, 13, 16, 24, 40, 57, 69, 56, 14, 17, 22, 29, 51, 87, 80, 62,
+  18, 22, 37, 56, 68, 109, 103, 77, 24, 35, 55, 64, 81, 104, 113, 92,
+  49, 64, 78, 87, 103, 121, 120, 101, 72, 92, 95, 98, 112, 100, 103, 99
+];
+const STD_CHROMINANCE = [
+  17, 18, 24, 47, 99, 99, 99, 99, 18, 21, 26, 66, 99, 99, 99, 99,
+  24, 26, 56, 99, 99, 99, 99, 99, 47, 66, 99, 99, 99, 99, 99, 99,
+  99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99,
+  99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99
+];
+export const ZIGZAG_TO_NATURAL = [
+  0, 1, 8, 16, 9, 2, 3, 10, 17, 24, 32, 25, 18, 11, 4, 5,
+  12, 19, 26, 33, 40, 48, 41, 34, 27, 20, 13, 6, 7, 14, 21, 28,
+  35, 42, 49, 56, 57, 50, 43, 36, 29, 22, 15, 23, 30, 37, 44, 51,
+  58, 59, 52, 45, 38, 31, 39, 46, 53, 60, 61, 54, 47, 55, 62, 63
+];
+
+// libjpeg jpeg_quality_scaling + jpeg_add_quant_table (force_baseline for 8-bit tables).
+function ijgTable(std, quality, baseline) {
+  const scale = quality < 50 ? Math.floor(5000 / quality) : 200 - quality * 2;
+  return std.map((v) => Math.min(baseline ? 255 : 32767, Math.max(1, Math.floor((v * scale + 50) / 100))));
+}
+
+function sameTable(a, b) {
+  for (let i = 0; i < 64; i += 1) if (a[i] !== b[i]) return false;
+  return true;
+}
+
+// IJG-style quality (1-100) from the luminance table (natural order), plus whether the tables are
+// exactly libjpeg's scaled standard tables for that quality (approximate: false) or only close to them.
+export function estimateJpegQuality(luma, chroma, precisionBits = 8) {
+  if (!luma || luma.length !== 64) return null;
+  let sum = 0;
+  for (let i = 0; i < 64; i += 1) sum += (luma[i] * 100) / STD_LUMINANCE[i];
+  const scale = sum / 64;
+  const estimate = Math.min(100, Math.max(1, Math.round(scale <= 100 ? (200 - scale) / 2 : 5000 / scale)));
+  const baseline = precisionBits === 8;
+  const order = [estimate];
+  for (let d = 1; d <= 100; d += 1) order.push(estimate - d, estimate + d);
+  for (const q of order) {
+    if (q < 1 || q > 100) continue;
+    if (!sameTable(luma, ijgTable(STD_LUMINANCE, q, baseline))) continue;
+    if (chroma && !sameTable(chroma, ijgTable(STD_CHROMINANCE, q, baseline))) continue;
+    return { quality: q, approximate: false };
+  }
+  return { quality: estimate, approximate: true };
 }
 
 function parsePhotoshopIptc(segmentBytes) {
@@ -97,6 +151,7 @@ export function parseJpegInfo(view) {
   let offset = 2;
   const info = { format: "jpeg" };
   const quantizationTables = [];
+  const tableValues = new Map(); // DQT id -> { values (natural order), precisionBits }; later DQTs win
   const iccChunks = createIccChunks();
   let iccBytes = 0;
   let hasIcc = false;
@@ -184,6 +239,13 @@ export function parseJpegInfo(view) {
         const size = 1 + 64 * (precisionBits / 8);
         if (qOffset + size > segmentEnd) break;
         quantizationTables.push({ id, precisionBits });
+        const values = new Array(64);
+        for (let k = 0; k < 64; k += 1) {
+          values[ZIGZAG_TO_NATURAL[k]] = precisionBits === 8
+            ? view.getUint8(qOffset + 1 + k)
+            : view.getUint16(qOffset + 1 + k * 2, false);
+        }
+        tableValues.set(id, { values, precisionBits });
         qOffset += size;
       }
     }
@@ -230,6 +292,21 @@ export function parseJpegInfo(view) {
         info.compression = jpegCompressionName(marker);
         info.jpegSubsampling = jpegSubsampling(components);
         info.progressive = marker === 0xc2 || marker === 0xc6 || marker === 0xca ? "Yes" : "No";
+        const jpeg = { progressive: info.progressive === "Yes" };
+        if (componentCount >= 3 && info.jpegSubsampling) jpeg.chromaSubsampling = info.jpegSubsampling;
+        if (componentCount === 1) jpeg.chromaSubsampling = "Grayscale";
+        // Lossless JPEG has no quantization; the estimate only applies to DCT frames.
+        const dct = marker !== 0xc3 && marker !== 0xc7 && marker !== 0xcb;
+        const luma = components[0] && tableValues.get(components[0].qTable);
+        const chroma = componentCount >= 3 && components[1] ? tableValues.get(components[1].qTable) : null;
+        const estimate = dct && luma
+          ? estimateJpegQuality(luma.values, chroma && chroma !== luma ? chroma.values : null, luma.precisionBits)
+          : null;
+        if (estimate) {
+          jpeg.quality = estimate.quality;
+          jpeg.qualityApproximate = estimate.approximate;
+        }
+        info.jpeg = jpeg;
         info.alpha = "No";
         info.alphaPremultiplied = "No";
       }
